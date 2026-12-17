@@ -78,6 +78,7 @@ def test_generate_uses_bearer_chat_completions() -> None:
         "temperature": 0.2,
         "stream": False,
         "think": False,
+        "chat_template_kwargs": {"enable_thinking": False},
     }
 
 
@@ -184,6 +185,9 @@ def test_generate_supports_structured_ranking_controls() -> None:
 
     body = post.call_args.kwargs["json"]
     assert body["think"] is False
+    # The per-call override wins over the backend default (think=True) in
+    # both reasoning dialects.
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
     assert body["top_p"] == 0.95
     assert body["top_k"] == 40
     assert body["presence_penalty"] == 1.0
@@ -291,3 +295,23 @@ def test_identity_changes_with_model_or_endpoint() -> None:
     other_endpoint = LmsBackend(model="one", base_url="https://b", api_key="secret")
     assert base.identity != other_model.identity
     assert base.identity != other_endpoint.identity
+
+
+def test_backend_reasoning_default_reaches_chat_template() -> None:
+    """llama.cpp/vLLM/SGLang only honour ``chat_template_kwargs``."""
+    backend = LmsBackend(
+        model="test-model",
+        base_url="https://lms.example/openai/",
+        api_key="secret",
+        max_retries=0,
+        think=True,
+    )
+    with patch(
+        "httpx.Client.post",
+        return_value=_response({"choices": [{"message": {"content": "ok"}}]}),
+    ) as post:
+        assert backend.generate("hello") == "ok"
+
+    body = post.call_args.kwargs["json"]
+    assert body["think"] is True
+    assert body["chat_template_kwargs"] == {"enable_thinking": True}

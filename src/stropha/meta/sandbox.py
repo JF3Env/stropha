@@ -88,6 +88,15 @@ DEFAULT_MEMORY_BYTES = 512 * 1024 * 1024
 DEFAULT_FILE_BYTES = 1024 * 1024
 DEFAULT_PROCESSES = 8
 _SAFE_ENV_KEYS = ("LANG", "LC_ALL", "PATH", "PYTHONHASHSEED", "PYTHONPATH", "TZ")
+# Native math libraries size their thread pools and per-thread buffers from the
+# host core count. Under RLIMIT_AS/RLIMIT_NPROC that fails on many-core hosts
+# (OpenBLAS: "Memory allocation still failed after 10 retries") before the
+# candidate even runs, so the sandbox pins them to one thread.
+_SINGLE_THREAD_ENV = {
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+}
 
 DEFAULT_TIMEOUT_S: float = 60.0
 """Default per-call sandbox wall-clock. ``import_check`` typically
@@ -210,6 +219,7 @@ class SubprocessSandbox:
                 if key not in _SAFE_ENV_KEYS:
                     raise SandboxError(f"sandbox environment key is not allowed: {key}")
                 env[key] = value
+        env.update(_SINGLE_THREAD_ENV)
         # Prepend candidate adapters to PYTHONPATH so import-by-module
         # resolves to candidate code first.
         existing_pp = env.get("PYTHONPATH", "")
