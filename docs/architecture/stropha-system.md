@@ -767,15 +767,18 @@ CLI flags: `--full` (force full walk), `--incremental` (force git-diff fast-path
 `indexing.watch_all_repos` (default `false`) widens the native watcher beyond
 `paths.target_repo`. Off, the daemon watches only the target and other
 repositories stay fresh through their own git hooks (§8.2). On, every indexed
-repository whose root still exists on disk and is not blacklisted gets its own
-observer thread, resolved from `list_repos()` at each runtime build. A missing
-checkout is skipped, and a secondary root that fails to start logs
-`watch.additional_root_failed` without gating daemon startup — only the target
-still fails fast. **Every write is serialized behind one lock**, because the
-index admits a single writer (`try_acquire_index_lock`); storage connections
-and pipelines for secondary roots are built lazily on first change, so idle
-repositories cost one blocked thread and nothing else, and a SQLite handle
-never crosses a thread boundary.
+repository whose root still exists on disk and is not blacklisted is resolved
+from `list_repos()` at each runtime build and observed through **one
+multiplexed secondary observer thread** (plus staggered round-robin safety-net
+reconciliation) rather than one thread and storage handle per checkout. A
+missing checkout is skipped, and an unreadable secondary root is isolated and
+logs `watch.additional_root_failed` without gating daemon startup — only the
+target still fails fast. Observers hold zero database connections and enqueue
+coalesced path changes onto a deduplicated FIFO queue drained strictly
+sequentially by **one indexer worker thread** that owns the single writer
+storage handle (reconnecting via `ensure_connected()` before each refresh),
+keeping thread and connection counts O(1) regardless of repository count while
+keeping any SQLite handle confined to the single thread that created it.
 
 `indexing.blacklist_repos` (default empty) lists repositories that must never
 be indexed again. `Pipeline._index_one_repo` is the single funnel every path

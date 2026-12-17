@@ -353,8 +353,10 @@ class IndexingConfig:
 
     Off by default: the native watcher was designed for the repository being
     edited, with other repositories kept fresh by their own git hooks. Turning
-    it on gives each indexed checkout that still exists on disk its own
-    observer thread, with all writes serialized behind one lock.
+    it on observes every live indexed checkout through one multiplexed
+    secondary observer plus staggered round-robin reconciliation, pushing work
+    onto a shared queue drained sequentially by a single indexer thread owning
+    one writer storage connection.
     """
 
 
