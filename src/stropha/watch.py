@@ -7,10 +7,12 @@ saves without repeatedly walking and hashing the repository while idle.
 from __future__ import annotations
 
 import contextlib
+import os
 import signal
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,6 +31,7 @@ log = get_logger(__name__)
 _DEFAULT_INTERVAL_S = 1.0
 _DEFAULT_DEBOUNCE_S = 2.0
 _DEFAULT_RECONCILE_INTERVAL_S = 300.0
+_MIN_SECONDARY_RECONCILE_SLOT_S = 60.0
 _RETRY_INITIAL_S = 1.0
 _RETRY_MAX_S = 30.0
 _STARTUP_TIMEOUT_S = 5.0
@@ -162,6 +165,187 @@ def _watch_filter(repo: Path) -> Callable[[Change, str], bool]:
     return include
 
 
+def _roots_by_depth(roots: Sequence[Path]) -> tuple[Path, ...]:
+    """Order resolved roots deepest-first so nested checkouts match the innermost root."""
+    return tuple(sorted(roots, key=lambda p: len(p.parts), reverse=True))
+
+
+def _match_root(raw_path: str, roots_by_depth: Sequence[Path]) -> Path | None:
+    """Return the deepest root containing ``raw_path``, or ``None`` if outside all roots."""
+    if not roots_by_depth:
+        return None
+    path = Path(raw_path)
+    if not path.is_absolute():
+        if len(roots_by_depth) == 1:
+            return roots_by_depth[0]
+        for root in roots_by_depth:
+            if (root / path).exists():
+                return root
+        return None
+    abs_path = path.absolute()
+    for root in roots_by_depth:
+        try:
+            abs_path.relative_to(root)
+            return root
+        except ValueError:
+            continue
+    return None
+
+
+def _multi_watch_filter(roots: Sequence[Path]) -> Callable[[Change, str], bool]:
+    """Filter events across multiple roots using one shared native watcher."""
+    ordered = _roots_by_depth(roots)
+
+    def include(_change: Change, raw_path: str) -> bool:
+        owner = _match_root(raw_path, ordered)
+        if owner is None:
+            return False
+        path = Path(raw_path)
+        if not path.is_absolute():
+            path = owner / path
+        try:
+            relative = path.absolute().relative_to(owner)
+        except ValueError:
+            return False
+        return ".git" not in relative.parts or _is_git_admission_path(relative)
+
+    return include
+
+
+def _rotation_slot_s(reconcile_interval_s: float, root_count: int) -> float:
+    """Return spacing between rotated safety-net reconciles for secondary roots."""
+    if root_count <= 0:
+        return reconcile_interval_s
+    min_slot = min(_MIN_SECONDARY_RECONCILE_SLOT_S, reconcile_interval_s)
+    return max(reconcile_interval_s / root_count, min_slot)
+
+
+@dataclass
+class _QueuedRepoState:
+    """Per-repository coalesced work and debounce state in :class:`_RefreshQueue`."""
+
+    pending: _PendingRefresh = field(default_factory=_PendingRefresh)
+    settle_at: float | None = None
+
+
+class _RefreshQueue:
+    """Thread-safe deduplicated FIFO work queue feeding the single indexer worker.
+
+    Observers push coalesced change sets without holding database connections
+    or blocking on indexing. The worker pops one ready repository at a time in
+    fair round-robin order so writes never overlap and one failing repository
+    cannot starve healthy ones.
+    """
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._tasks: dict[Path, _QueuedRepoState] = {}
+        self._order: deque[Path] = deque()
+        self._in_flight: Path | None = None
+
+    def enqueue(
+        self,
+        repo: Path,
+        changed: Iterable[str],
+        deleted: Iterable[str],
+        *,
+        full_reconcile: bool = False,
+        settle_at: float | None = None,
+    ) -> None:
+        with self._cond:
+            state = self._tasks.setdefault(repo, _QueuedRepoState())
+            state.pending.merge(changed, deleted, full_reconcile=full_reconcile)
+            state.settle_at = settle_at
+            if state.pending.has_work and repo != self._in_flight and repo not in self._order:
+                self._order.append(repo)
+            self._cond.notify()
+
+    def pop_ready(
+        self,
+        *,
+        now_fn: Callable[[], float],
+        stop_event: threading.Event,
+    ) -> tuple[Path, set[str], set[str], bool] | None:
+        with self._cond:
+            while not stop_event.is_set():
+                now = now_fn()
+                earliest_wake: float | None = None
+                for repo in list(self._order):
+                    state = self._tasks.get(repo)
+                    if state is None or not state.pending.has_work:
+                        self._order.remove(repo)
+                        continue
+                    wait_until: float | None = None
+                    if state.settle_at is not None and now < state.settle_at:
+                        wait_until = state.settle_at
+                    if state.pending.retry_at is not None and now < state.pending.retry_at:
+                        wait_until = (
+                            state.pending.retry_at
+                            if wait_until is None
+                            else max(wait_until, state.pending.retry_at)
+                        )
+                    if wait_until is None:
+                        self._order.remove(repo)
+                        changed = set(state.pending.changed)
+                        deleted = set(state.pending.deleted)
+                        full_reconcile = state.pending.full_reconcile
+                        state.pending.changed.clear()
+                        state.pending.deleted.clear()
+                        state.pending.full_reconcile = False
+                        state.settle_at = None
+                        self._in_flight = repo
+                        return repo, changed, deleted, full_reconcile
+                    if earliest_wake is None or wait_until < earliest_wake:
+                        earliest_wake = wait_until
+
+                if earliest_wake is None:
+                    self._cond.wait()
+                else:
+                    delay = max(0.001, earliest_wake - now_fn())
+                    self._cond.wait(timeout=delay)
+            return None
+
+    def mark_succeeded(self, repo: Path) -> None:
+        with self._cond:
+            if self._in_flight == repo:
+                self._in_flight = None
+            state = self._tasks.get(repo)
+            if state is not None:
+                state.pending.retry_at = None
+                state.pending.failures = 0
+                state.pending.next_retry_s = _RETRY_INITIAL_S
+                if state.pending.has_work and repo not in self._order:
+                    self._order.append(repo)
+                elif not state.pending.has_work:
+                    self._tasks.pop(repo, None)
+            self._cond.notify()
+
+    def mark_failed(
+        self,
+        repo: Path,
+        changed: set[str],
+        deleted: set[str],
+        *,
+        full_reconcile: bool,
+        now: float,
+    ) -> tuple[int, float]:
+        with self._cond:
+            if self._in_flight == repo:
+                self._in_flight = None
+            state = self._tasks.setdefault(repo, _QueuedRepoState())
+            state.pending.merge(changed, deleted, full_reconcile=full_reconcile)
+            delay = state.pending.mark_failed(now=now)
+            failures = state.pending.failures
+            if repo not in self._order:
+                self._order.append(repo)
+            self._cond.notify()
+            return failures, delay
+
+    def wake(self) -> None:
+        with self._cond:
+            self._cond.notify_all()
+
+
 def _format_changes(changed: Iterable[str], deleted: Iterable[str]) -> str:
     changed_list = sorted(changed)
     deleted_list = sorted(deleted)
@@ -188,6 +372,7 @@ def _run_watch_loop(
     now_fn: Callable[[], float] = time.monotonic,
     reconcile_interval_s: float = _DEFAULT_RECONCILE_INTERVAL_S,
     on_ready: Callable[[], None] | None = None,
+    log_refresh: bool = True,
 ) -> None:
     """Consume native event batches, periodically reconcile, and retry failures."""
     watch_fn = watch if watch_fn is None else watch_fn
@@ -228,11 +413,12 @@ def _run_watch_loop(
             return False
         settle_at = None
         requested_full = pending.full_reconcile or full_refresh
-        log.info(
-            "watch.refresh_start",
-            summary=_format_changes(pending.changed, pending.deleted),
-            full_reconcile=requested_full,
-        )
+        if log_refresh:
+            log.info(
+                "watch.refresh_start",
+                summary=_format_changes(pending.changed, pending.deleted),
+                full_reconcile=requested_full,
+            )
         try:
             refresh(
                 set(pending.changed),
@@ -251,7 +437,8 @@ def _run_watch_loop(
         if requested_full:
             last_reconcile = now_fn()
         pending.mark_succeeded()
-        log.info("watch.refresh_done")
+        if log_refresh:
+            log.info("watch.refresh_done")
         return True
 
     initial_succeeded = apply_pending(now_fn())
@@ -291,6 +478,7 @@ def _run_resilient_watch_loop(
     now_fn: Callable[[], float] = time.monotonic,
     reconcile_interval_s: float = _DEFAULT_RECONCILE_INTERVAL_S,
     on_ready: Callable[[], None] | None = None,
+    log_refresh: bool = True,
 ) -> None:
     """Restart an initialized native backend with bounded backoff."""
     ready = False
@@ -316,6 +504,7 @@ def _run_resilient_watch_loop(
                 now_fn=now_fn,
                 reconcile_interval_s=reconcile_interval_s,
                 on_ready=mark_ready,
+                log_refresh=log_refresh,
             )
             if once or stop_event.is_set():
                 return
@@ -379,11 +568,20 @@ def _refresh_pipeline(
         except FullReconcileRequiredError as exc:
             log.info("watch.reconcile_required", reason=str(exc))
             stats = pipeline.run(mode="reconcile")
-    _log_refresh_stats(stats)
+    _log_refresh_stats(stats, repo=repo)
 
 
-def _log_refresh_stats(stats: PipelineStats) -> None:
-    log.info(
+def _log_refresh_stats(stats: PipelineStats, *, repo: Path | None = None) -> None:
+    has_activity = bool(
+        stats.files_evicted
+        or stats.chunks_seen
+        or stats.chunks_embedded
+        or stats.chunks_skipped_fresh
+        or stats.chunks_enriched_failed
+    )
+    log_fn = log.info if has_activity else log.debug
+    extra = {"repo": str(repo)} if repo is not None else {}
+    log_fn(
         "watch.refresh_summary",
         files=stats.files_visited,
         evicted=stats.files_evicted,
@@ -391,6 +589,7 @@ def _log_refresh_stats(stats: PipelineStats) -> None:
         embedded=stats.chunks_embedded,
         reused=stats.chunks_skipped_fresh,
         failed=stats.chunks_enriched_failed,
+        **extra,
     )
     if stats.chunks_enriched_failed:
         raise PipelineError(
@@ -480,20 +679,122 @@ def _reindex(repo: Path, *, full_refresh: bool) -> None:
                 built.storage.close()
 
 
+def _open_multi_watch(
+    roots: Sequence[Path],
+    *,
+    watch_fn: WatchFn,
+    batch_window_ms: int,
+    timeout_ms: int,
+    stop_event: threading.Event,
+) -> tuple[tuple[Path, ...], Iterator[set[FileChange]] | None, set[FileChange]]:
+    """Open one native watcher over all healthy secondary roots, dropping broken ones."""
+    candidates = tuple(
+        r for r in roots if r.is_dir() and os.access(r, os.R_OK | os.X_OK)
+    )
+    for unreadable in roots:
+        if unreadable not in candidates:
+            log.warning(
+                "watch.additional_root_failed",
+                repo=str(unreadable),
+                error="directory is missing or unreadable",
+            )
+    if not candidates:
+        return (), None, set()
+
+    def _start(target_roots: Sequence[Path]) -> tuple[Iterator[set[FileChange]], set[FileChange]]:
+        batches = iter(
+            watch_fn(
+                *target_roots,
+                watch_filter=_multi_watch_filter(target_roots),
+                debounce=batch_window_ms,
+                step=batch_window_ms,
+                stop_event=stop_event,
+                rust_timeout=timeout_ms,
+                yield_on_timeout=True,
+                raise_interrupt=False,
+                force_polling=None,
+            )
+        )
+        return batches, next(batches)
+
+    try:
+        batches, first = _start(candidates)
+        return candidates, batches, first
+    except Exception as exc:
+        if len(candidates) == 1:
+            log.warning(
+                "watch.additional_root_failed",
+                repo=str(candidates[0]),
+                error=str(exc),
+            )
+            return (), None, set()
+
+    # Isolate which secondary root(s) caused initialization to fail so healthy
+    # repositories continue being observed without breaking the daemon.
+    healthy: list[Path] = []
+    for candidate in candidates:
+        if stop_event.is_set():
+            return (), None, set()
+        probe_stop = threading.Event()
+        probe_batches: Iterator[set[FileChange]] | None = None
+        try:
+            probe_batches = iter(
+                watch_fn(
+                    candidate,
+                    watch_filter=_watch_filter(candidate),
+                    debounce=batch_window_ms,
+                    step=batch_window_ms,
+                    stop_event=probe_stop,
+                    rust_timeout=timeout_ms,
+                    yield_on_timeout=True,
+                    raise_interrupt=False,
+                    force_polling=None,
+                )
+            )
+            next(probe_batches)
+        except Exception as probe_exc:
+            log.warning(
+                "watch.additional_root_failed",
+                repo=str(candidate),
+                error=str(probe_exc),
+            )
+        else:
+            healthy.append(candidate)
+        finally:
+            probe_stop.set()
+            close_fn = getattr(probe_batches, "close", None)
+            if callable(close_fn):
+                with contextlib.suppress(Exception):
+                    close_fn()
+
+    if not healthy:
+        return (), None, set()
+    healthy_tuple = tuple(healthy)
+    batches, first = _start(healthy_tuple)
+    return healthy_tuple, batches, first
+
+
 @dataclass
 class WatchController:
-    """Own a native watch thread and its long-lived writer connection."""
+    """Coordinate lightweight native observers, a shared queue, and one indexer worker.
+
+    Observers hold zero database connections and never block on indexing. All
+    secondary repositories share one multiplexed native observer plus staggered
+    round-robin reconciliation, feeding a deduplicated FIFO queue drained
+    strictly sequentially by a single indexer thread that owns one long-lived
+    writer storage handle.
+    """
 
     repo: Path
     additional_repos: tuple[Path, ...] = ()
     """Extra roots watched alongside ``repo`` (WIN-361 multi-repo watching).
 
-    Each root gets its own observer thread, but every write goes through
-    ``_write_lock``: the index admits one writer at a time (Postgres enforces
-    it with an advisory lock), so serializing here keeps N watchers from
-    deadlocking each other. Storage and pipelines are built lazily, inside the
-    thread that uses them, so idle repositories cost a blocked thread and
-    nothing else — and SQLite handles never cross a thread boundary.
+    All additional roots share one multiplexed observer thread that pushes
+    debounced path updates and staggered safety-net reconciles onto the same
+    queue drained by the single indexer worker. Storage is built once inside
+    the worker thread, keeping connection and thread counts O(1) regardless of
+    how many repositories are indexed — and keeping SQLite handles inside the
+    single thread that ever touches them.
     """
     interval_s: float = _DEFAULT_INTERVAL_S
     debounce_s: float = _DEFAULT_DEBOUNCE_S
@@ -504,33 +805,61 @@ class WatchController:
     reconcile_interval_s: float = _DEFAULT_RECONCILE_INTERVAL_S
 
     _stop_event: threading.Event = field(default_factory=threading.Event)
-    _ready_event: threading.Event = field(default_factory=threading.Event)
+    _worker_ready_event: threading.Event = field(default_factory=threading.Event)
+    _primary_ready_event: threading.Event = field(default_factory=threading.Event)
     _thread: threading.Thread | None = field(default=None, init=False)
-    _extra_threads: list[threading.Thread] = field(default_factory=list, init=False)
-    _write_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+    _primary_observer: threading.Thread | None = field(default=None, init=False)
+    _secondary_observer: threading.Thread | None = field(default=None, init=False)
+    _queue: _RefreshQueue = field(default_factory=_RefreshQueue, init=False)
     _startup_error: BaseException | None = field(default=None, init=False)
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             log.warning("watch.already_running")
             return
+        primary = self.repo.expanduser().resolve()
+        if not primary.is_dir():
+            raise StrophaError(f"Native watcher failed to start: Not a directory: {primary}")
+
         self._stop_event.clear()
-        self._ready_event.clear()
+        self._worker_ready_event.clear()
+        self._primary_ready_event.clear()
         self._startup_error = None
+        self._queue = _RefreshQueue()
+
         self._thread = threading.Thread(
-            target=self._run_loop,
-            name="stropha-watch",
+            target=self._run_indexer,
+            name="stropha-indexer",
             daemon=True,
         )
         self._thread.start()
-        startup_timeout_s = _STARTUP_TIMEOUT_S
-        if not self._ready_event.wait(startup_timeout_s):
-            self._stop_event.set()
+        if not self._worker_ready_event.wait(_STARTUP_TIMEOUT_S):
+            self.stop(timeout=2.0)
             raise StrophaError(
-                f"Native watcher did not become ready within {startup_timeout_s:g} seconds"
+                f"Native watcher did not become ready within {_STARTUP_TIMEOUT_S:g} seconds"
             )
         if self._startup_error is not None:
-            raise StrophaError(f"Native watcher failed to start: {self._startup_error}")
+            err = self._startup_error
+            self.stop(timeout=2.0)
+            raise StrophaError(f"Native watcher failed to start: {err}")
+
+        self._primary_observer = threading.Thread(
+            target=self._run_primary_observer,
+            args=(primary,),
+            name="stropha-watch",
+            daemon=True,
+        )
+        self._primary_observer.start()
+        if not self._primary_ready_event.wait(_STARTUP_TIMEOUT_S):
+            self.stop(timeout=2.0)
+            raise StrophaError(
+                f"Native watcher did not become ready within {_STARTUP_TIMEOUT_S:g} seconds"
+            )
+        if self._startup_error is not None:
+            err = self._startup_error
+            self.stop(timeout=2.0)
+            raise StrophaError(f"Native watcher failed to start: {err}")
+
         log.info(
             "watch.thread_started",
             repo=str(self.repo),
@@ -538,21 +867,25 @@ class WatchController:
             debounce_s=self.debounce_s,
             backend="watchfiles",
         )
-        # Secondary roots start after the primary is ready and never gate
-        # startup: one unreadable checkout must not stop the daemon serving
-        # the repository the user is actually in.
-        self._extra_threads = []
-        for extra in self._resolved_additional_repos():
-            thread = threading.Thread(
-                target=self._run_loop,
-                kwargs={"root": extra, "primary": False},
-                name=f"stropha-watch:{extra.name}",
+
+        # Secondary roots share one multiplexed observer thread and never gate
+        # startup: an unreadable checkout cannot stop the daemon serving the
+        # primary repository.
+        extra_roots = self._resolved_additional_repos()
+        self._secondary_observer = None
+        if extra_roots:
+            self._secondary_observer = threading.Thread(
+                target=self._run_secondary_observer,
+                args=(tuple(extra_roots),),
+                name="stropha-watch:additional",
                 daemon=True,
             )
-            thread.start()
-            self._extra_threads.append(thread)
-        if self._extra_threads:
-            log.info("watch.additional_roots_started", count=len(self._extra_threads))
+            self._secondary_observer.start()
+            log.info(
+                "watch.additional_roots_started",
+                count=len(extra_roots),
+                observers=1,
+            )
 
     def _resolved_additional_repos(self) -> list[Path]:
         """Extra roots that exist and are not the primary, de-duplicated."""
@@ -571,126 +904,252 @@ class WatchController:
         return roots
 
     def stop(self, timeout: float | None = None) -> None:
-        threads = [t for t in [self._thread, *self._extra_threads] if t is not None]
+        threads = [
+            t
+            for t in (self._primary_observer, self._secondary_observer, self._thread)
+            if t is not None
+        ]
         if not any(thread.is_alive() for thread in threads):
             return
         log.info("watch.thread_stopping")
         self._stop_event.set()
+        self._queue.wake()
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
         for thread in threads:
-            thread.join(timeout=timeout)
+            if deadline is None:
+                thread.join()
+            else:
+                remaining = max(0.0, deadline - time.monotonic())
+                thread.join(timeout=remaining)
         if any(thread.is_alive() for thread in threads):
             log.warning("watch.thread_did_not_stop", timeout=timeout)
         else:
             log.info("watch.thread_stopped")
 
-    def _run_loop(self, root: Path | None = None, *, primary: bool = True) -> None:
-        repo = (root or self.repo).expanduser().resolve()
+    def _run_indexer(self) -> None:
+        """Single sequential writer thread draining the shared refresh queue."""
         writer_storage: StorageStage | None = None
-        ready = False
+        writer_enricher: Any = None
         try:
-            if not repo.is_dir():
-                raise StrophaError(f"Not a directory: {repo}")
+            if self.stages is not None:
+                writer_storage = build_storage(
+                    self.stages.resolved,
+                    embedding_dim=self.stages.embedder.dim,
+                )
+                writer_enricher = self.stages.enricher
+                if getattr(writer_enricher, "_storage", None) is not None:
+                    writer_enricher = build_enricher(
+                        self.stages.resolved,
+                        storage=writer_storage,
+                    )
+        except BaseException as exc:
+            self._startup_error = exc
+            self._worker_ready_event.set()
+            if writer_storage is not None:
+                with contextlib.suppress(Exception):
+                    writer_storage.close()
+            return
 
-            refresh_fn: Callable[..., None]
-            if self.stages is None:
-
-                def cold_refresh(
-                    _changed: set[str],
-                    _deleted: set[str],
-                    *,
-                    full_reconcile: bool,
-                ) -> None:
-                    # One writer at a time: the index admits a single indexer.
-                    with self._write_lock:
+        self._worker_ready_event.set()
+        try:
+            while not self._stop_event.is_set():
+                item = self._queue.pop_ready(
+                    now_fn=time.monotonic,
+                    stop_event=self._stop_event,
+                )
+                if item is None:
+                    break
+                repo, changed, deleted, full_reconcile = item
+                requested_full = full_reconcile or self.full_refresh
+                has_explicit = bool(changed or deleted)
+                start_log = log.info if has_explicit else log.debug
+                start_log(
+                    "watch.refresh_start",
+                    repo=str(repo),
+                    summary=_format_changes(changed, deleted),
+                    full_reconcile=requested_full,
+                )
+                try:
+                    if self.stages is None:
                         _reindex(repo, full_refresh=self.full_refresh)
-
-                refresh_fn = cold_refresh
-            else:
-                stages = self.stages
-                pipeline_holder: list[Any] = []
-
-                def ensure_pipeline() -> Any:
-                    """Build this root's writer on first use, in its own thread.
-
-                    Secondary roots are usually idle, so paying for a storage
-                    connection up front would waste one per watched repository.
-                    Building here also keeps a SQLite handle inside the single
-                    thread that will ever touch it.
-                    """
-                    nonlocal writer_storage
-                    if not pipeline_holder:
-                        writer_storage = build_storage(
-                            stages.resolved,
-                            embedding_dim=stages.embedder.dim,
+                    else:
+                        assert writer_storage is not None
+                        ensure_connected = getattr(writer_storage, "ensure_connected", None)
+                        if callable(ensure_connected):
+                            ensure_connected()
+                        pipeline = _pipeline_from_stages(
+                            repo,
+                            self.stages,
+                            storage=writer_storage,
+                            enricher=writer_enricher,
+                            graphify=self.full_refresh,
+                            enricher_concurrency=self.enricher_concurrency,
+                            enricher_batch_size=self.enricher_batch_size,
                         )
-                        enricher = stages.enricher
-                        if getattr(enricher, "_storage", None) is not None:
-                            enricher = build_enricher(stages.resolved, storage=writer_storage)
-                        pipeline_holder.append(
-                            _pipeline_from_stages(
-                                repo,
-                                stages,
-                                storage=writer_storage,
-                                enricher=enricher,
-                                graphify=self.full_refresh,
-                                enricher_concurrency=self.enricher_concurrency,
-                                enricher_batch_size=self.enricher_batch_size,
-                            )
-                        )
-                    return pipeline_holder[0]
-
-                if primary:
-                    # The primary keeps failing fast at startup, as before.
-                    ensure_pipeline()
-
-                def warm_refresh(
-                    changed: set[str],
-                    deleted: set[str],
-                    *,
-                    full_reconcile: bool,
-                ) -> None:
-                    with self._write_lock:
                         _refresh_pipeline(
-                            ensure_pipeline(),
+                            pipeline,
                             repo,
                             changed,
                             deleted,
-                            full_reconcile=full_reconcile,
+                            full_reconcile=requested_full,
                         )
-
-                refresh_fn = warm_refresh
-
-            def mark_ready() -> None:
-                nonlocal ready
-                ready = True
-                if primary:
-                    self._ready_event.set()
-                else:
-                    log.info("watch.additional_root_ready", repo=str(repo))
-
-            _run_resilient_watch_loop(
-                repo,
-                interval_s=self.interval_s,
-                debounce_s=self.debounce_s,
-                full_refresh=self.full_refresh,
-                stop_event=self._stop_event,
-                refresh=refresh_fn,
-                reconcile_interval_s=self.reconcile_interval_s,
-                on_ready=mark_ready,
-            )
-        except BaseException as exc:
-            if not primary:
-                # A secondary root failing is never fatal to the daemon.
-                if not self._stop_event.is_set():
-                    log.warning(
-                        "watch.additional_root_failed", repo=str(repo), error=str(exc)
+                except Exception as exc:
+                    failures, retry_in_s = self._queue.mark_failed(
+                        repo,
+                        changed,
+                        deleted,
+                        full_reconcile=requested_full,
+                        now=time.monotonic(),
                     )
-            elif not ready:
-                self._startup_error = exc
-                self._ready_event.set()
-            elif not self._stop_event.is_set():
-                log.error("watch.thread_failed", error=str(exc))
+                    log.warning(
+                        "watch.refresh_failed",
+                        repo=str(repo),
+                        error=str(exc),
+                        failures=failures,
+                        retry_in_s=retry_in_s,
+                    )
+                else:
+                    self._queue.mark_succeeded(repo)
+                    done_log = log.info if has_explicit else log.debug
+                    done_log("watch.refresh_done", repo=str(repo))
+        except BaseException as exc:
+            if not self._stop_event.is_set():
+                log.error("watch.indexer_failed", error=str(exc))
         finally:
             if writer_storage is not None:
                 with contextlib.suppress(Exception):
                     writer_storage.close()
+
+    def _run_primary_observer(self, primary: Path) -> None:
+        """Observe the primary repository and push work to the shared queue."""
+        ready = False
+
+        def enqueue_primary(
+            changed: set[str],
+            deleted: set[str],
+            *,
+            full_reconcile: bool,
+        ) -> None:
+            self._queue.enqueue(
+                primary,
+                changed,
+                deleted,
+                full_reconcile=full_reconcile,
+                settle_at=None,
+            )
+
+        def mark_ready() -> None:
+            nonlocal ready
+            ready = True
+            self._primary_ready_event.set()
+
+        try:
+            _run_resilient_watch_loop(
+                primary,
+                interval_s=self.interval_s,
+                debounce_s=self.debounce_s,
+                full_refresh=self.full_refresh,
+                stop_event=self._stop_event,
+                refresh=enqueue_primary,
+                reconcile_interval_s=self.reconcile_interval_s,
+                on_ready=mark_ready,
+                log_refresh=False,
+            )
+        except BaseException as exc:
+            if not ready:
+                self._startup_error = exc
+                self._primary_ready_event.set()
+            elif not self._stop_event.is_set():
+                log.error("watch.thread_failed", error=str(exc))
+
+    def _run_secondary_observer(self, roots: tuple[Path, ...]) -> None:
+        """Observe all secondary roots via one watcher plus round-robin rotation."""
+        interval_ms = max(1, int(self.interval_s * 1000))
+        debounce_ms = max(1, int(self.debounce_s * 1000))
+        batch_window_ms = min(debounce_ms, 50)
+        timeout_ms = max(50, min(interval_ms, debounce_ms, 1000))
+        backend_retry_s = _RETRY_INITIAL_S
+        rotation_idx = 0
+
+        def enqueue_batch(
+            batch: set[FileChange],
+            roots_by_depth: Sequence[Path],
+            now: float,
+        ) -> None:
+            if not batch:
+                return
+            grouped: dict[Path, list[FileChange]] = {}
+            for change, raw_path in batch:
+                owner = _match_root(raw_path, roots_by_depth)
+                if owner is not None:
+                    grouped.setdefault(owner, []).append((change, raw_path))
+            for owner, events in grouped.items():
+                changed, deleted, requires_full = _classify_changes(owner, events)
+                if not (changed or deleted or requires_full):
+                    continue
+                settle_at = now + max(0.0, self.debounce_s)
+                log.info(
+                    "watch.changes_seen",
+                    repo=str(owner),
+                    summary=_format_changes(changed, deleted),
+                )
+                self._queue.enqueue(
+                    owner,
+                    changed,
+                    deleted,
+                    full_reconcile=requires_full,
+                    settle_at=settle_at,
+                )
+
+        while not self._stop_event.is_set():
+            try:
+                active_roots, event_batches, first_batch = _open_multi_watch(
+                    roots,
+                    watch_fn=watch,
+                    batch_window_ms=batch_window_ms,
+                    timeout_ms=timeout_ms,
+                    stop_event=self._stop_event,
+                )
+                if not active_roots or event_batches is None:
+                    return
+                roots_by_depth = _roots_by_depth(active_roots)
+                slot_s = _rotation_slot_s(self.reconcile_interval_s, len(active_roots))
+                next_rotation_at = time.monotonic() + slot_s
+                backend_retry_s = _RETRY_INITIAL_S
+                log.info(
+                    "watch.additional_roots_ready",
+                    count=len(active_roots),
+                    rotation_slot_s=round(slot_s, 2),
+                )
+                enqueue_batch(first_batch, roots_by_depth, time.monotonic())
+
+                for batch in event_batches:
+                    if self._stop_event.is_set():
+                        return
+                    now = time.monotonic()
+                    enqueue_batch(batch, roots_by_depth, now)
+                    if now >= next_rotation_at:
+                        target = active_roots[rotation_idx % len(active_roots)]
+                        rotation_idx += 1
+                        next_rotation_at = now + slot_s
+                        self._queue.enqueue(
+                            target,
+                            (),
+                            (),
+                            full_reconcile=True,
+                            settle_at=None,
+                        )
+                if self._stop_event.is_set():
+                    return
+                raise StrophaError("Native secondary watcher stopped unexpectedly")
+            except Exception as exc:
+                if self._stop_event.is_set():
+                    return
+                log.warning(
+                    "watch.additional_backend_failed",
+                    error=str(exc),
+                    retry_in_s=backend_retry_s,
+                )
+                if self._stop_event.wait(backend_retry_s):
+                    return
+                backend_retry_s = min(backend_retry_s * 2, _RETRY_MAX_S)

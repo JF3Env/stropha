@@ -20,7 +20,9 @@ from stropha.watch import (
     WatchController,
     _classify_changes,
     _PendingRefresh,
+    _RefreshQueue,
     _reindex,
+    _rotation_slot_s,
     _run_resilient_watch_loop,
     _run_watch_loop,
     _watch_filter,
@@ -389,13 +391,15 @@ def test_watch_controller_owns_writer_storage_and_reuses_warm_stages(
     def run_loop(_repo, **kwargs):
         kwargs["on_ready"]()
         kwargs["refresh"]({"src/app.py"}, set(), full_reconcile=False)
-        refreshed.set()
         kwargs["stop_event"].wait(timeout=1)
+
+    def on_refresh(*_args, **_kwargs):
+        refreshed.set()
 
     with (
         patch("stropha.watch.build_storage", side_effect=build_writer) as build_storage,
         patch("stropha.watch._pipeline_from_stages", return_value=pipeline) as make_pipeline,
-        patch("stropha.watch._refresh_pipeline") as refresh_pipeline,
+        patch("stropha.watch._refresh_pipeline", side_effect=on_refresh) as refresh_pipeline,
         patch("stropha.watch._run_watch_loop", side_effect=run_loop),
     ):
         controller = WatchController(
@@ -621,13 +625,13 @@ def _fake_watch_factory(seen: list) -> Callable:
 
 
 def test_watch_controller_observes_every_configured_root(tmp_path: Path) -> None:
-    """`indexing.watch_all_repos` gives each checkout its own observer."""
+    """`indexing.watch_all_repos` multiplexes all secondary roots into one observer."""
     primary = tmp_path / "primary"
     second = tmp_path / "second"
     third = tmp_path / "third"
     for path in (primary, second, third):
         path.mkdir()
-    seen: list = []
+    seen: list[tuple[str, ...]] = []
 
     with (
         patch("stropha.watch.watch", side_effect=_fake_watch_factory(seen)),
@@ -640,18 +644,19 @@ def test_watch_controller_observes_every_configured_root(tmp_path: Path) -> None
             debounce_s=0.1,
         )
         controller.start()
-        assert len(controller._extra_threads) == 2
-        assert all(thread.is_alive() for thread in controller._extra_threads)
+        assert controller._secondary_observer is not None
+        assert controller._secondary_observer.is_alive()
         # start() deliberately does not block on secondary roots, so wait for
-        # them to reach the backend instead of assuming they already have.
+        # the single secondary observer to reach the native backend.
         deadline = time.monotonic() + 5.0
-        while len(seen) < 3 and time.monotonic() < deadline:
+        while len(seen) < 2 and time.monotonic() < deadline:
             time.sleep(0.01)
         controller.stop(timeout=5.0)
 
-    watched = {entry[0] for entry in seen}
+    assert len(seen) == 2
+    watched = {path for entry in seen for path in entry}
     assert watched == {str(primary.resolve()), str(second.resolve()), str(third.resolve())}
-    assert not any(thread.is_alive() for thread in controller._extra_threads)
+    assert not controller._secondary_observer.is_alive()
 
 
 def test_watch_controller_skips_missing_and_duplicate_roots(tmp_path: Path) -> None:
@@ -671,7 +676,7 @@ def test_watch_controller_skips_missing_and_duplicate_roots(tmp_path: Path) -> N
             debounce_s=0.1,
         )
         controller.start()
-        assert controller._extra_threads == []
+        assert controller._secondary_observer is None
         controller.stop(timeout=5.0)
 
 
@@ -683,7 +688,7 @@ def test_a_failing_secondary_root_does_not_break_the_primary(tmp_path: Path) -> 
     second.mkdir()
 
     def selective_watch(*paths, **kwargs):
-        if str(paths[0]) == str(second.resolve()):
+        if str(second.resolve()) in {str(p) for p in paths}:
             raise OSError("native backend failed for the secondary root")
         stop_event = kwargs["stop_event"]
         yield set()
@@ -703,6 +708,191 @@ def test_a_failing_secondary_root_does_not_break_the_primary(tmp_path: Path) -> 
         controller.start()  # must not raise
         assert controller._thread is not None and controller._thread.is_alive()
         controller.stop(timeout=5.0)
+
+
+def test_watch_controller_isolates_one_bad_root_among_multiple_secondary_roots(
+    tmp_path: Path,
+) -> None:
+    """A single failing secondary root is dropped while healthy siblings stay watched."""
+    primary = tmp_path / "primary"
+    good1 = tmp_path / "good1"
+    bad = tmp_path / "bad"
+    good2 = tmp_path / "good2"
+    for path in (primary, good1, bad, good2):
+        path.mkdir()
+    active_multi: list[tuple[str, ...]] = []
+    ready = threading.Event()
+
+    def selective_watch(*paths, **kwargs):
+        path_strs = tuple(str(p) for p in paths)
+        if str(bad.resolve()) in path_strs:
+            raise OSError("permission denied on bad checkout")
+        stop_event = kwargs["stop_event"]
+        if len(path_strs) > 1:
+            active_multi.append(path_strs)
+            ready.set()
+        yield set()
+        while not stop_event.wait(0.01):
+            yield set()
+
+    with (
+        patch("stropha.watch.watch", side_effect=selective_watch),
+        patch("stropha.watch._reindex"),
+    ):
+        controller = WatchController(
+            repo=primary,
+            additional_repos=(good1, bad, good2),
+            interval_s=0.05,
+            debounce_s=0.05,
+        )
+        controller.start()
+        assert ready.wait(timeout=3.0)
+        controller.stop(timeout=5.0)
+
+    assert active_multi == [(str(good1.resolve()), str(good2.resolve()))]
+
+
+def test_watch_controller_shares_one_writer_storage_and_calls_ensure_connected(
+    tmp_path: Path,
+) -> None:
+    """Watching N repos builds exactly one writer storage and heals it before refreshes."""
+    primary = tmp_path / "primary"
+    extras = tuple(tmp_path / f"repo-{i}" for i in range(5))
+    for path in (primary, *extras):
+        path.mkdir()
+    for extra in extras[:2]:
+        (extra / "app.py").write_text("x = 1\n", encoding="utf-8")
+
+    stages = SimpleNamespace(
+        resolved={"storage": {"adapter": "postgres"}},
+        embedder=SimpleNamespace(dim=3),
+        secondary_embedder=None,
+        enricher=SimpleNamespace(),
+    )
+    writer_storage = MagicMock()
+    refreshed_repos: list[Path] = []
+    writer_threads: set[int] = set()
+    all_done = threading.Event()
+
+    def fake_watch(*paths, **kwargs):
+        stop_event = kwargs["stop_event"]
+        if len(paths) > 1:
+            yield {
+                (Change.modified, str((extras[0] / "app.py").resolve())),
+                (Change.modified, str((extras[1] / "app.py").resolve())),
+            }
+        else:
+            yield set()
+        while not stop_event.wait(0.01):
+            yield set()
+
+    def on_refresh(_pipeline, repo, _changed, _deleted, *, full_reconcile):
+        writer_threads.add(threading.get_ident())
+        refreshed_repos.append(repo)
+        if {primary.resolve(), extras[0].resolve(), extras[1].resolve()}.issubset(
+            set(refreshed_repos)
+        ):
+            all_done.set()
+
+    with (
+        patch("stropha.watch.watch", side_effect=fake_watch),
+        patch("stropha.watch.build_storage", return_value=writer_storage) as build_storage,
+        patch("stropha.watch._pipeline_from_stages", return_value=MagicMock()),
+        patch("stropha.watch._refresh_pipeline", side_effect=on_refresh),
+    ):
+        controller = WatchController(
+            repo=primary,
+            additional_repos=extras,
+            stages=stages,
+            interval_s=0.05,
+            debounce_s=0.01,
+        )
+        controller.start()
+        assert all_done.wait(timeout=3.0)
+        controller.stop(timeout=5.0)
+
+    build_storage.assert_called_once_with(stages.resolved, embedding_dim=3)
+    assert controller._thread is not None
+    assert writer_threads == {controller._thread.ident}
+    assert writer_storage.ensure_connected.call_count == len(refreshed_repos)
+    writer_storage.close.assert_called_once_with()
+
+
+def test_watch_controller_rotates_secondary_reconciles_one_by_one(tmp_path: Path) -> None:
+    """Secondary safety-net reconciles rotate round-robin instead of firing all at once."""
+    primary = tmp_path / "primary"
+    extras = tuple(tmp_path / f"extra-{i}" for i in range(3))
+    for path in (primary, *extras):
+        path.mkdir()
+
+    seen_secondary: list[Path] = []
+    all_rotated = threading.Event()
+
+    def on_reindex(repo: Path, *, full_refresh: bool) -> None:
+        if repo != primary.resolve():
+            seen_secondary.append(repo)
+            if len(set(seen_secondary)) == len(extras):
+                all_rotated.set()
+
+    with (
+        patch("stropha.watch.watch", side_effect=_fake_watch_factory([])),
+        patch("stropha.watch._reindex", side_effect=on_reindex),
+    ):
+        controller = WatchController(
+            repo=primary,
+            additional_repos=extras,
+            interval_s=0.02,
+            debounce_s=0.02,
+            reconcile_interval_s=0.05,
+        )
+        controller.start()
+        assert all_rotated.wait(timeout=3.0)
+        controller.stop(timeout=5.0)
+
+    expected_order = [p.resolve() for p in extras]
+    assert seen_secondary[:3] == expected_order
+
+
+def test_rotation_slot_spaces_large_repo_sets_at_least_one_minute() -> None:
+    assert _rotation_slot_s(300.0, 89) == 60.0
+    assert _rotation_slot_s(300.0, 2) == 150.0
+    assert _rotation_slot_s(0.2, 4) == 0.2
+
+
+def test_refresh_queue_coalesces_preserves_in_flight_and_rotates_failures(tmp_path: Path) -> None:
+    queue = _RefreshQueue()
+    stop = threading.Event()
+    repo_a = tmp_path / "a"
+    repo_b = tmp_path / "b"
+    clock = 0.0
+
+    def now() -> float:
+        return clock
+
+    queue.enqueue(repo_a, {"a1.py"}, set(), full_reconcile=False, settle_at=None)
+    queue.enqueue(repo_a, {"a2.py"}, set(), full_reconcile=False, settle_at=None)
+    queue.enqueue(repo_b, {"b1.py"}, set(), full_reconcile=False, settle_at=None)
+
+    first = queue.pop_ready(now_fn=now, stop_event=stop)
+    assert first == (repo_a, {"a1.py", "a2.py"}, set(), False)
+
+    # New edit arrives while repo_a is in flight, then repo_a fails.
+    queue.enqueue(repo_a, {"a3.py"}, set(), full_reconcile=False, settle_at=None)
+    failures, delay = queue.mark_failed(
+        repo_a, {"a1.py", "a2.py"}, set(), full_reconcile=False, now=clock
+    )
+    assert (failures, delay) == (1, 1.0)
+
+    # repo_b is NOT starved while repo_a backs off.
+    second = queue.pop_ready(now_fn=now, stop_event=stop)
+    assert second == (repo_b, {"b1.py"}, set(), False)
+    queue.mark_succeeded(repo_b)
+
+    # Once backoff elapses, repo_a retries with BOTH original and in-flight paths.
+    clock = 1.0
+    third = queue.pop_ready(now_fn=now, stop_event=stop)
+    assert third == (repo_a, {"a1.py", "a2.py", "a3.py"}, set(), False)
+    queue.mark_succeeded(repo_a)
 
 
 def test_watch_controller_serializes_writes_across_roots(tmp_path: Path) -> None:
