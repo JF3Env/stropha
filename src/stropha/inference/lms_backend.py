@@ -75,7 +75,14 @@ class LmsBackend(InferenceBackend):
         # the completion itself, and folding them in invalidated every
         # enricher_id — and therefore every chunk in every repo — whenever an
         # operational knob was tuned (WIN-361 follow-up).
-        return f"lms:model={self._default_model}:endpoint={endpoint_hash}:think={int(self._think)}"
+        # ``ctk=1`` marks that the reasoning switch also reaches the chat
+        # template (``chat_template_kwargs``): before that, llama.cpp/vLLM
+        # servers reasoned regardless of ``think``, so text cached under the
+        # older identity may be empty-fallback or truncated.
+        return (
+            f"lms:model={self._default_model}:endpoint={endpoint_hash}"
+            f":think={int(self._think)}:ctk=1"
+        )
 
     @property
     def is_available(self) -> bool:
@@ -111,13 +118,21 @@ class LmsBackend(InferenceBackend):
                 raise InferenceError("LMS API key not set")
             return None
 
+        effective_think = self._think if think is None else think
         request_body: dict[str, object] = {
             "model": model or self._default_model,
             "messages": [{"role": "user", "content": prompt}],
             "max_tokens": max_tokens,
             "temperature": temperature,
             "stream": False,
-            "think": self._think if think is None else think,
+            # Ollama reads the top-level ``think`` flag. llama.cpp, vLLM and
+            # SGLang ignore it and instead render the model's chat template
+            # with ``enable_thinking``: without it a hybrid-reasoning model
+            # (Qwen3/Qwen4) reasons anyway and can spend the whole
+            # ``max_tokens`` budget before emitting any content, leaving the
+            # caller an empty or truncated answer.
+            "think": effective_think,
+            "chat_template_kwargs": {"enable_thinking": effective_think},
         }
         if json_schema is not None:
             request_body["response_format"] = {
