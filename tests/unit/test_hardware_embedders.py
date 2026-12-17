@@ -81,9 +81,20 @@ def test_hardware_embedder_injects_only_execution_component(
 
 
 def test_execution_provider_reports_actionable_missing_runtime() -> None:
+    # PyTorch is not a declared dependency of any extra; patching
+    # ``torch.cuda`` needs it installed.
+    pytest.importorskip("torch")
     with (
         patch("torch.cuda.is_available", return_value=False),
         pytest.raises(EmbeddingError, match="cannot access a GPU"),
+    ):
+        NVIDIA_EXECUTION.ensure_available()
+
+
+def test_execution_provider_reports_actionable_missing_pytorch() -> None:
+    with (
+        patch.dict(sys.modules, {"torch": None}),
+        pytest.raises(EmbeddingError, match="requires PyTorch"),
     ):
         NVIDIA_EXECUTION.ensure_available()
 
