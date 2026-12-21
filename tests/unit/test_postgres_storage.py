@@ -62,6 +62,9 @@ def test_large_vector_hnsw_expression_executes(pg_dsn: str) -> None:
     assert index_expression is not None
 
     with psycopg.connect(pg_dsn) as conn, conn.cursor() as cur:
+        cur.execute("SELECT to_regtype('halfvec') IS NOT NULL;")
+        if not cur.fetchone()[0]:
+            pytest.skip("halfvec needs pgvector 0.7 or newer")
         cur.execute(f"CREATE TEMP TABLE large_vectors (embedding vector({dim}));")
         cur.execute(
             f"CREATE INDEX large_vectors_hnsw ON large_vectors USING hnsw ({index_expression});"
@@ -480,6 +483,25 @@ def test_schema_v14_updates_existing_version_and_has_hnsw(
         """
     ).fetchone()
     assert vector_type is not None and vector_type["type"] == "vector(256)"
+
+
+def test_opening_a_current_schema_takes_no_table_locks(
+    store: PostgresStorage, pg_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: no-op DDL at start-up deadlocked with a running indexer."""
+    store._raw.execute("LOCK TABLE chunks, files, graph_nodes IN ROW EXCLUSIVE MODE;")
+    pg_mod._MIGRATED_DSNS.discard(pg_dsn)
+    with monkeypatch.context() as patched:
+        patched.setattr(PostgresStorage, "_run_migration_ddl", lambda self: pytest.fail("ran DDL"))
+        second = PostgresStorage(PostgresStorageConfig(dsn=pg_dsn), embedding_dim=DIM)
+        second.close()
+    store._raw.rollback()
+
+    store._raw.execute("DROP INDEX idx_chunks_repo;")
+    store._raw.commit()
+    assert not store._schema_is_current()
+    store._run_migration_ddl()
+    assert store._schema_is_current()
 
 
 def test_legacy_aux_columns_migrate_forward(store: PostgresStorage, pg_dsn: str) -> None:
@@ -909,6 +931,33 @@ def test_search_dense_orders_by_similarity(store: PostgresStorage) -> None:
     assert store._raw.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
 
 
+def test_repo_scoped_dense_search_is_not_starved_by_other_repos(store: PostgresStorage) -> None:
+    small = _seed(store)
+    big = store.register_repo(
+        RepoIdentity(
+            normalized_key="local:/tmp/big",
+            remote_url=None,
+            root_path=Path("/tmp/big"),
+            default_branch="main",
+            head_commit="abc",
+        )
+    )
+    # 300 chunks closer to the query than any chunk of the small repo.
+    for i in range(300):
+        store.upsert_chunk(
+            _chunk(1000 + i, f"big{i}.py", "f", f"big {i}"),
+            [1.0, 1.0 + i * 1e-4] + [0.0] * (DIM - 2),
+            "demo",
+            DIM,
+            repo_id=big,
+            enricher_id="noop",
+        )
+    store.commit()
+    query = [1.0, 1.0] + [0.0] * (DIM - 2)
+    assert len(store.search_dense(query, k=4, repo_id=small)) == 4
+    assert len(store.search_dense(query, k=60)) == 60
+
+
 def test_search_bm25_finds_tokens(store: PostgresStorage) -> None:
     _seed(store)
     hits = store.search_bm25("validate token", k=5)
@@ -1074,6 +1123,50 @@ def test_graph_fts_augmentation_preserves_null_repo_matching(
     store.augment_fts_with_graph()
 
     assert [hit.chunk_id for hit in store.search_bm25("legacynullgraphterm")] == ["sha256:t203"]
+
+
+def test_reembed_switches_dim_and_keeps_rows(pg_dsn: str) -> None:
+    config = PostgresStorageConfig(dsn=pg_dsn)
+    st = PostgresStorage(config, embedding_dim=DIM)
+    try:
+        st.clear()
+        _seed(st)
+        st.put_enrichment("h0", "noop", "cached text")
+        st.commit()
+        before = [r["id"] for r in st._raw.execute("SELECT id FROM chunks ORDER BY id;")]
+        st.prepare_reembed()
+        pending = st.pending_reembed("new:4")
+        assert len(pending) == 4
+
+        # Incomplete vectors: the swap must fail and leave the index usable.
+        texts = st.load_reembed_texts(pending)
+        vectors = {key: [float(i), 1.0, 0.0, 0.0] for i, key in enumerate(texts)}
+        first = next(iter(vectors))
+        st.stage_reembedded("new:4", {first: vectors[first]})
+        assert len(st.pending_reembed("new:4")) == 3
+        with pytest.raises(StorageError, match="3 chunks have no new vector"):
+            st.apply_reembed(embedder_id="new:4", model="new", dim=4)
+        assert PostgresStorage.read_index_dim(config) == DIM
+        assert st.search_dense(_emb(0), k=1)[0].symbol == "validate_token"
+
+        st.stage_reembedded("new:4", vectors)
+        assert st.apply_reembed(embedder_id="new:4", model="new", dim=4) == 4
+        assert PostgresStorage.read_index_dim(config) == 4
+        assert [r["id"] for r in st._raw.execute("SELECT id FROM chunks ORDER BY id;")] == before
+        assert st.get_enrichment("h0", "noop") == "cached text"
+        assert st.get_meta("active_embedder_id") == "new:4"
+        assert st.uses_embedder("new:4", "new") is True
+        assert st.uses_embedder("other:4", "other") is False
+        assert st.chunk_is_fresh("sha256:t0", "h0", "new", "noop") is True
+        assert len(st.search_dense([0.0, 1.0, 0.0, 0.0], k=4)) == 4
+        st.commit()
+    finally:
+        # The database is shared by this module: restore its original dim.
+        st._raw.rollback()
+        dim = st.dim
+        st.close()
+        if dim != DIM:
+            PostgresStorage(config, embedding_dim=DIM, force_rebuild=True).close()
 
 
 def test_chunk_freshness_drift(store: PostgresStorage) -> None:

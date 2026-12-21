@@ -18,6 +18,7 @@ from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from ..errors import (
     FullReconcileRequiredError,
@@ -802,6 +803,17 @@ class Pipeline:
                     elapsed_s=round(r.elapsed_s, 2),
                 )
         return failed_repos
+
+    @staticmethod
+    def refresh_graph_vectors(storage: Any, embedder: Any) -> int:
+        """Re-embed graph nodes left on another model; return how many failed.
+
+        For `stropha reembed`, which changes the model without an index run.
+        """
+        from ..ingest.graph_vec_loader import GraphVecLoader
+
+        loader = GraphVecLoader(storage, embedder)
+        return loader.load().failed if loader.needs_run() else 0
 
     def _refresh_graphify_mirror(self, *, skip_repos: set[Path] | None = None) -> set[int]:
         """Reload the graphify mirror tables if the on-disk graph is newer.
