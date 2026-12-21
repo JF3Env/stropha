@@ -82,12 +82,29 @@ def slim_graph(payload: dict[str, Any]) -> dict[str, Any]:
     return slim
 
 
+def slim_context(payload: dict[str, Any]) -> dict[str, Any]:
+    """Send evidence once: ``bundle`` already holds every section and source."""
+    if not payload.get("bundle"):
+        return payload
+    slim = dict(payload)
+    if "sections" in slim:
+        slim["sections"] = []
+    if isinstance(slim.get("retrieval"), dict):
+        slim["retrieval"] = {**slim["retrieval"], "sections": [], "bundle": ""}
+    if isinstance(slim.get("instructions"), dict):
+        slim["instructions"] = {**slim["instructions"], "sources": []}
+    return slim
+
+
 _SLIMMERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "find_callers": slim_graph,
     "find_related": slim_graph,
     "find_tests_for": slim_graph,
     "get_community": slim_graph,
     "blast_radius_tool": slim_graph,
+    "assemble_context": slim_context,
+    "assemble_agent_context": slim_context,
+    "execute_investigation": slim_context,
 }
 
 

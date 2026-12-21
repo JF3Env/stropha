@@ -66,7 +66,7 @@ from .assemble import (
     _rationale_node_to_hit,
 )
 from .investigation import InvestigationPlan
-from .packing import pack_to_budget
+from .packing import fill_with_code, pack_to_budget
 
 log = get_logger(__name__)
 
@@ -228,12 +228,12 @@ def execute_plan(
         primary_hits + caller_hits + test_hits + rationale_hits
     )
     pack = pack_to_budget(ordered_union, context_budget)
-    packed_set = {id(h) for h in pack.packed}
+    filled, total_tokens = fill_with_code(storage, pack.packed, context_budget)
 
-    primary_packed = [h for h in primary_hits if id(h) in packed_set]
-    callers_packed = [h for h in caller_hits if id(h) in packed_set]
-    tests_packed = [h for h in test_hits if id(h) in packed_set]
-    rationale_packed = [h for h in rationale_hits if id(h) in packed_set]
+    primary_packed = [filled[id(h)] for h in primary_hits if id(h) in filled]
+    callers_packed = [filled[id(h)] for h in caller_hits if id(h) in filled]
+    tests_packed = [filled[id(h)] for h in test_hits if id(h) in filled]
+    rationale_packed = [filled[id(h)] for h in rationale_hits if id(h) in filled]
 
     sections = [
         AssembleSection(
@@ -265,7 +265,7 @@ def execute_plan(
         tests=len(tests_packed),
         rationale=len(rationale_packed),
         budget=context_budget,
-        total_tokens=pack.total_tokens,
+        total_tokens=total_tokens,
         spilled=len(pack.spilled),
         truncated=pack.truncated,
         errors=len(dispatch_errors),
@@ -274,7 +274,7 @@ def execute_plan(
         task=plan.task,
         bundle=bundle,
         sections=sections,
-        total_tokens=pack.total_tokens,
+        total_tokens=total_tokens,
         budget_tokens=context_budget,
         spilled_count=len(pack.spilled),
         truncated_oversize=pack.truncated,

@@ -930,7 +930,12 @@ erro da ferramenta, nunca lista vazia.
 As ferramentas de grafo (`find_callers`, `find_related`, `find_tests_for`,
 `get_community`, `blast_radius_tool`) mostram a primeira linha de cada símbolo e a
 faixa de linhas, sem o trecho de 400 caracteres nem identificadores internos; nós que
-não são código mantêm o texto.
+não são código mantêm o texto. As de contexto (`assemble_context`,
+`assemble_agent_context`, `execute_investigation`) enviam a evidência só no `bundle`:
+`sections` e `sources` vão vazios porque repetiam o mesmo conteúdo. Depois de escolher
+os trechos, `fill_with_code` (`retrieval/packing.py`) usa a sobra do orçamento para
+trocar o trecho de 480 caracteres pelo código do chunk, do melhor resultado ao pior,
+até 2.400 caracteres cada.
 
 Resultados lidos apenas do índice carregam a versão completa do arquivo, mas
 deixam `source_slice_sha256` nulo porque o hash do conteúdo transformado do

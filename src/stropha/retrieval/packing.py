@@ -63,6 +63,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from ..logging import get_logger
 from ..models import SearchHit
@@ -286,11 +287,56 @@ def pack_to_budget(
     )
 
 
+_MAX_CODE_CHARS = 2400
+
+
+def fill_with_code(
+    storage: Any,
+    hits: list[SearchHit],
+    budget_tokens: int,
+) -> tuple[dict[int, SearchHit], int]:
+    """Spend the budget left after packing on the code behind each snippet.
+
+    Search snippets stop at 480 characters, so a packed set usually uses a
+    fraction of its budget and the agent reopens the same files. Best hits
+    grow first. Returns the hits by ``id()`` of the original and the new total.
+    """
+
+    def cost(text: str) -> int:
+        # The word count alone underrates dense code.
+        return max(estimate_content_tokens(text), len(text) // 4)
+
+    filled = {id(hit): hit for hit in hits}
+    left = budget_tokens - sum(cost(hit.snippet or "") for hit in hits)
+    for hit in hits:
+        if storage is None or left <= 0:
+            break
+        try:
+            row = storage.get_chunk_by_id(hit.chunk_id)
+        except Exception as exc:
+            log.warning("packing.fill_failed", chunk_id=hit.chunk_id, error=str(exc))
+            break
+        code = row.get("content") if isinstance(row, dict) else None
+        if not isinstance(code, str):
+            continue
+        room = min(_MAX_CODE_CHARS, (left + cost(hit.snippet or "")) * 4)
+        if len(code) > room:
+            code = code[:room].rpartition("\n")[0] + "\n…"
+        extra = cost(code) - cost(hit.snippet or "")
+        if len(code) <= len(hit.snippet or "") or extra > left:
+            continue
+        filled[id(hit)] = hit.model_copy(update={"snippet": code})
+        left -= extra
+    total = sum(estimate_content_tokens(hit.snippet or "") for hit in filled.values())
+    return filled, total
+
+
 __all__ = [
     "DiversityStats",
     "PackingResult",
     "TokenEstimatorFn",
     "diversify_hits",
+    "fill_with_code",
     "measure_diversity",
     "pack_to_budget",
 ]

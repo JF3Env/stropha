@@ -12,6 +12,7 @@ import pytest
 from stropha.models import RepoRef, SearchHit
 from stropha.retrieval.packing import (
     diversify_hits,
+    fill_with_code,
     measure_diversity,
     pack_to_budget,
 )
@@ -435,3 +436,37 @@ class TestSearchEngineContextBudget:
         results = eng.search("foo", top_k=3, context_budget=4)
 
         assert [hit.rank for hit in results] == [0, 2]
+
+
+class _Chunks:
+    def __init__(self, contents: dict[str, str]) -> None:
+        self._contents = contents
+
+    def get_chunk_by_id(self, chunk_id: str) -> dict[str, str] | None:
+        content = self._contents.get(chunk_id)
+        return None if content is None else {"content": content}
+
+
+def _used(hits: list[SearchHit]) -> int:
+    return sum(len(hit.snippet) // 4 for hit in hits)
+
+
+def test_fill_with_code_grows_the_best_hits_within_the_budget() -> None:
+    hits = [_hit("short", rank=i, rel_path=f"{i}.py", symbol=f"S{i}") for i in range(3)]
+    code = "\n".join(["    value = compute(value)"] * 30)
+    storage = _Chunks({hit.chunk_id: code for hit in hits})
+
+    filled, total = fill_with_code(storage, hits, 300)
+    grown = [filled[id(hit)] for hit in hits]
+    assert grown[0].snippet == code
+    assert grown[1].snippet.endswith("\n…") and len(grown[1].snippet) < len(code)
+    assert grown[2].snippet == "short"
+    assert _used(grown) <= 300 and total <= 300
+    assert hits[0].snippet == "short"  # the original stays intact
+
+
+def test_fill_with_code_keeps_snippets_without_code_or_storage() -> None:
+    hits = [_hit("short", rank=0)]
+    for storage in (None, _Chunks({}), _Chunks({hits[0].chunk_id: "x"})):
+        filled, _ = fill_with_code(storage, hits, 4000)
+        assert filled[id(hits[0])].snippet == "short"
