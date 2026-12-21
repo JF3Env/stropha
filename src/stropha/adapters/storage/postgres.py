@@ -38,7 +38,7 @@ from __future__ import annotations
 import functools
 import json
 import threading
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -2313,8 +2313,12 @@ class PostgresStorage:
             return None
         return self._hit(row, rank=0, score=1.0)
 
-    def augment_fts_with_graph(self) -> dict[str, int]:
-        """Re-augment chunk tsvectors with graph node labels/communities.
+    def augment_fts_with_graph(self, repo_ids: Collection[int] | None = None) -> dict[str, int]:
+        """Re-augment chunk tsvectors with graph node labels.
+
+        ``repo_ids`` limits the work to those repositories; ``None`` covers all.
+        Rows whose tsvector would not change are not written, because each
+        write also touches the vector index of ``chunks``.
 
         Mirrors the sqlite-vec ``augment_fts_with_graph`` but writes the
         ``chunks.fts`` tsvector directly (no FTS5 satellite table). No-op
@@ -2328,14 +2332,16 @@ class PostgresStorage:
                 """
                 SELECT DISTINCT ON (c.id)
                        c.id, c.rel_path, c.symbol, c.content,
-                       n.label, n.community_label, n.source_location
+                       n.label, n.source_location
                 FROM chunks c
                 JOIN graph_nodes n
                   ON n.source_file = c.rel_path
                  AND n.repo_id IS NOT DISTINCT FROM c.repo_id
                 WHERE n.source_location IS NOT NULL
+                  AND (%(repos)s::bigint[] IS NULL OR c.repo_id = ANY(%(repos)s::bigint[]))
                 ORDER BY c.id, n.source_location, n.label;
-                """
+                """,
+                {"repos": None if repo_ids is None else list(repo_ids)},
             ).fetchall()
         total = len(rows)
         log.info(
@@ -2351,30 +2357,31 @@ class PostgresStorage:
             params: list[Any] = []
             for r in batch:
                 extras = " ".join(
-                    str(x) for x in (r["label"], r["community_label"], r["source_location"]) if x
+                    str(x) for x in (r["label"], r["source_location"]) if x
                 )
                 doc = _fts_text(r["content"], r["rel_path"], r["symbol"]) + "\n" + extras
                 params.extend((r["id"], doc))
-            self._raw.execute(
+            written = self._raw.execute(
                 f"""
                 UPDATE chunks AS c
                 SET fts = to_tsvector('simple', batch.doc)
                 FROM (VALUES {values_sql}) AS batch(id, doc)
-                WHERE c.id = batch.id;
+                WHERE c.id = batch.id
+                  AND c.fts IS DISTINCT FROM to_tsvector('simple', batch.doc);
                 """,
                 params,
             )
             self._raw.commit()
-            augmented += len(batch)
+            augmented += written.rowcount
             log.info(
                 "fts_augment.progress",
                 backend="postgres",
-                processed=augmented,
+                processed=offset + len(batch),
                 total=total,
-                percent=round(augmented * 100 / total, 1) if total else 100.0,
+                percent=round((offset + len(batch)) * 100 / total, 1),
             )
         log.info("fts_augment.done", backend="postgres", augmented=augmented)
-        return {"augmented": augmented, "unchanged": 0, "missing_graph": 0}
+        return {"augmented": augmented, "unchanged": total - augmented, "missing_graph": 0}
 
     @_scoped_read
     def _graph_stats(self) -> dict[str, Any] | None:

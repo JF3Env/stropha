@@ -12,7 +12,7 @@ import json
 import re
 import sqlite3
 import struct
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1977,8 +1977,10 @@ class Storage:
 
     # ----- L2 retroactive FTS5 augmentation (Trilha A) --------------------
 
-    def augment_fts_with_graph(self) -> dict[str, int]:
+    def augment_fts_with_graph(self, repo_ids: Collection[int] | None = None) -> dict[str, int]:
         """Rebuild FTS5 rows with graph-derived terms appended.
+
+        ``repo_ids`` limits the work to those repositories; ``None`` covers all.
 
         For every ``chunks`` row whose ``(rel_path, line range)`` overlaps a
         ``graph_nodes`` entry, the FTS5 document is regenerated as the
@@ -2002,11 +2004,15 @@ class Storage:
         if not has_graph:
             return {"augmented": 0, "unchanged": 0, "missing_graph": 1}
 
+        repo_filter = ""
+        if repo_ids is not None:
+            repo_filter = f" AND c.repo_id IN ({','.join('?' * len(repo_ids))})"
+
         # Find every chunk that overlaps a graph node. We compute the
         # tightest match per chunk so multi-node files (most are) still
         # produce a focused augmentation per chunk.
         rows = cur.execute(
-            """
+            f"""
             SELECT c.id, c.chunk_id, c.rel_path, c.symbol, c.content,
                    c.start_line, c.end_line,
                    n.label, n.community_label, n.source_location
@@ -2014,8 +2020,9 @@ class Storage:
             JOIN graph_nodes n
               ON n.source_file = c.rel_path
              AND n.repo_id IS c.repo_id
-            WHERE n.source_location IS NOT NULL
-            """
+            WHERE n.source_location IS NOT NULL{repo_filter}
+            """,
+            tuple(repo_ids or ()),
         ).fetchall()
 
         # Group rows by chunk id, pick the tightest node per chunk.

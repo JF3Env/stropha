@@ -428,6 +428,18 @@ runs only when the graph mirror is refreshed, not on every query.
 **Current toggle**: `graph.fts_augment` in `~/.stropha/config.yaml` (default
 `true`). Set it to `false` to skip this stage for diagnosis or A/B comparison.
 
+**Escrita mínima.** `augment_fts_with_graph(repo_ids)` só trata os repositórios da
+indexação em curso e, no PostgreSQL, só grava linhas cujo `tsvector` muda. O
+`GraphifyLoader` também só grava nós alterados. Cada gravação em `chunks` refaz a entrada
+no índice vetorial: antes, com 48 repositórios, um commit em qualquer um regravava 169 mil
+linhas (200 s e 5,3 GB de WAL); agora leva 1,5 s. O PostgreSQL não inclui o nome da
+comunidade no texto pesquisável, porque o efeito na busca ainda não foi medido.
+
+**Comunidades.** O graphify atual grava `community` e `community_name` em cada nó; o mapa
+`communities` no topo do arquivo é o formato antigo e continua aceito. Atualizações
+rápidas (`--no-cluster`) não trazem comunidades, então o carregador mantém a última
+conhecida de cada nó.
+
 ### 4.6 Indexação semântica (L3 — opt-in)
 
 Quando `STROPHA_GRAPH_VEC_AUGMENT=1`, o loader também:

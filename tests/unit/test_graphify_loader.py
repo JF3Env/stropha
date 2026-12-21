@@ -213,6 +213,27 @@ graph:
 # --------------------------------------------------------------------------- communities
 
 
+def test_communities_on_nodes_survive_an_update_without_clustering(
+    tmp_path: Path, storage: Storage
+) -> None:
+    graph = tmp_path / "graphify-out" / "graph.json"
+    graph.parent.mkdir()
+    node = {"id": "a", "label": "A", "community": 0, "community_name": "Auth"}
+
+    def stored(nodes: list[dict]) -> dict[str, tuple]:
+        graph.write_text(json.dumps({"nodes": nodes, "links": []}), encoding="utf-8")
+        GraphifyLoader(storage, tmp_path).load()
+        rows = storage._conn.execute(
+            "SELECT node_id, community_id, community_label FROM graph_nodes"
+        )
+        return {r[0]: (r[1], r[2]) for r in rows}
+
+    assert stored([node]) == {"a": (0, "Auth")}
+    fast = [{"id": "a", "label": "A"}, {"id": "new", "label": "N"}]
+    assert stored(fast) == {"a": (0, "Auth"), "new": (None, None)}
+    assert stored([{**node, "community": 3, "community_name": "Login"}]) == {"a": (3, "Login")}
+
+
 def test_community_assignment_persisted(tmp_path: Path, storage: Storage) -> None:
     graph_path = tmp_path / "graphify-out" / "graph.json"
     _write_graph(

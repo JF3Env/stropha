@@ -896,7 +896,7 @@ class Pipeline:
             graph_fts_augment = _get_config().graph.fts_augment
         if graph_fts_augment:
             try:
-                self._storage.augment_fts_with_graph()  # type: ignore[attr-defined]
+                self._storage.augment_fts_with_graph(mirrored_repo_ids)  # type: ignore[attr-defined]
             except Exception as exc:
                 log.warning("fts_augment.failed", error=str(exc))
                 return set()
