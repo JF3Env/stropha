@@ -485,6 +485,25 @@ def test_schema_v14_updates_existing_version_and_has_hnsw(
     assert vector_type is not None and vector_type["type"] == "vector(256)"
 
 
+def test_opening_a_current_schema_takes_no_table_locks(
+    store: PostgresStorage, pg_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: no-op DDL at start-up deadlocked with a running indexer."""
+    store._raw.execute("LOCK TABLE chunks, files, graph_nodes IN ROW EXCLUSIVE MODE;")
+    pg_mod._MIGRATED_DSNS.discard(pg_dsn)
+    with monkeypatch.context() as patched:
+        patched.setattr(PostgresStorage, "_run_migration_ddl", lambda self: pytest.fail("ran DDL"))
+        second = PostgresStorage(PostgresStorageConfig(dsn=pg_dsn), embedding_dim=DIM)
+        second.close()
+    store._raw.rollback()
+
+    store._raw.execute("DROP INDEX idx_chunks_repo;")
+    store._raw.commit()
+    assert not store._schema_is_current()
+    store._run_migration_ddl()
+    assert store._schema_is_current()
+
+
 def test_legacy_aux_columns_migrate_forward(store: PostgresStorage, pg_dsn: str) -> None:
     legacy_columns = (
         ("sessions", "scratchpad"),

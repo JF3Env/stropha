@@ -252,6 +252,41 @@ _REQUIRED_SCHEMA_COLUMNS = (
     ("secondary_embeddings", "embedding"),
 )
 
+# Every index `_run_migration_ddl` creates. Add new ones here too: a database
+# missing any of them runs the DDL again.
+_REQUIRED_INDEXES = (
+    "idx_chunks_content_hash",
+    "idx_chunks_embedding",
+    "idx_chunks_enricher",
+    "idx_chunks_fts",
+    "idx_chunks_language",
+    "idx_chunks_rel_path",
+    "idx_chunks_repo",
+    "idx_csc_expires",
+    "idx_csc_model",
+    "idx_csc_repo",
+    "idx_enrichments_enricher",
+    "idx_episodes_repo_created",
+    "idx_episodes_session",
+    "idx_files_content_hash",
+    "idx_files_repo_path",
+    "idx_graph_edges_relation",
+    "idx_graph_edges_repo",
+    "idx_graph_edges_source_relation",
+    "idx_graph_edges_target_relation",
+    "idx_graph_nodes_community",
+    "idx_graph_nodes_label",
+    "idx_graph_nodes_repo",
+    "idx_graph_nodes_source_file",
+    "idx_pm_expires",
+    "idx_pm_repo",
+    "idx_pm_repo_kind",
+    "idx_secondary_embeddings_embedding",
+    "idx_secondary_embeddings_identity",
+    "idx_sessions_client_id",
+    "idx_sessions_updated_at",
+)
+
 # DSNs whose schema this process has already migrated and structurally
 # verified. The MCP daemon builds a fresh Storage per transport session;
 # without this memo every session re-runs ~25 idempotent DDL statements, and
@@ -625,6 +660,9 @@ class PostgresStorage:
 
         import psycopg
 
+        if self._schema_is_current():
+            _MIGRATED_DSNS.add(self._dsn)
+            return
         for attempt in range(_MIGRATE_LOCK_RETRIES):
             try:
                 self._run_migration_ddl()
@@ -648,6 +686,43 @@ class PostgresStorage:
                 self._raw.rollback()
                 raise
         _MIGRATED_DSNS.add(self._dsn)
+
+    def _schema_is_current(self) -> bool:
+        """Report whether the DDL would be a no-op, reading catalogs only.
+
+        Even no-op DDL takes table locks (``ADD COLUMN IF NOT EXISTS`` takes
+        ACCESS EXCLUSIVE), so running it on every start deadlocks with the
+        write transactions of another indexer and blocks searches.
+        """
+        try:
+            with self._raw.cursor() as cur:
+                cur.execute(
+                    "SELECT to_regclass('meta') IS NOT NULL "
+                    "AND to_regclass('repos') IS NOT NULL AS present;"
+                )
+                if not cur.fetchone()["present"]:
+                    return False
+                cur.execute(
+                    "SELECT key, value FROM meta WHERE key IN ('schema_version', 'embedding_dim');"
+                )
+                meta = {row["key"]: row["value"] for row in cur.fetchall()}
+                if "embedding_dim" not in meta or int(meta.get("schema_version", 0)) < (
+                    SCHEMA_VERSION
+                ):
+                    return False
+                cur.execute(
+                    "SELECT count(*) AS n FROM pg_indexes "
+                    "WHERE schemaname = current_schema() AND indexname = ANY(%s);",
+                    (list(_REQUIRED_INDEXES),),
+                )
+                if cur.fetchone()["n"] != len(_REQUIRED_INDEXES):
+                    return False
+                self._verify_schema_columns(cur)
+                return True
+        except StorageError:
+            return False  # a column is missing: let the DDL add it
+        finally:
+            self._raw.rollback()
 
     def _run_migration_ddl(self) -> None:
         with self._raw.cursor() as cur:

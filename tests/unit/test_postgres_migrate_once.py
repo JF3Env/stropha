@@ -105,6 +105,8 @@ def _bare_storage(dsn: str = _TEST_DSN) -> PostgresStorage:
     st._index_lock_held = False
     st._raw = _PoisonedRaw()
     st._conn = _CompatConn(st._raw)
+    # These tests drive the DDL path; the catalog check has its own live test.
+    st._schema_is_current = lambda: False  # type: ignore[method-assign]
     return st
 
 
