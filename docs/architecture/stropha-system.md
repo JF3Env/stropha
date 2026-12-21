@@ -935,6 +935,11 @@ campos nulos, e com `repo` reduzido a `normalized_key` e `local_path`
 `expand_chunk` devolve a proveniência completa descrita acima. Falha de busca vira
 erro da ferramenta, nunca lista vazia.
 
+Quando o chunk não cabe nos 480 caracteres, `search_code` mostra a primeira linha e, depois
+de `… line N:`, as linhas que melhor casam com a pergunta (`retrieval/snippets.py`), em vez
+do começo do chunk. Em 294 títulos de commit, o trecho passou a mostrar uma linha alterada
+pelo commit em 48% dos casos, contra 44% (12 melhores, 1 pior, p=0,003), com menos texto.
+
 As ferramentas de grafo (`find_callers`, `find_related`, `find_tests_for`,
 `get_community`, `blast_radius_tool`) mostram a primeira linha de cada símbolo e a
 faixa de linhas, sem o trecho de 400 caracteres nem identificadores internos; nós que

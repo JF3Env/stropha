@@ -193,6 +193,10 @@ def search_code_impl(
 
     hits = hits[:top_k]
 
+    from .retrieval.snippets import focus_snippets
+
+    hits = focus_snippets(app.storage, hits, query)
+
     if compress and hits:
         from .retrieval.compression import compress_hits
 
