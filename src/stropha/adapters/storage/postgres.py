@@ -150,7 +150,14 @@ def _scoped_read(method: Any) -> Any:
 # ``ts_rank_cd`` neither skips them nor weighs rare words higher, so they cost
 # time and blur the ranking.
 _QUERY_STOPWORDS = frozenset(
-    ["an", "and", "are", "as", "at", "be", "been", "but", "by", "can", "could", "did", "do", "does", "for", "from", "had", "has", "have", "how", "if", "in", "into", "is", "it", "its", "me", "my", "not", "of", "on", "or", "our", "should", "so", "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "those", "to", "was", "we", "were", "what", "when", "where", "which", "while", "who", "why", "will", "with", "would", "you", "your", "ao", "aos", "as", "com", "como", "da", "das", "de", "do", "dos", "em", "entre", "essa", "esse", "esta", "este", "eu", "foi", "isso", "mais", "mas", "na", "nas", "no", "nos", "num", "numa", "ou", "para", "pela", "pelo", "por", "porque", "qual", "quais", "quando", "que", "se", "sem", "ser", "seu", "sua", "sao", "são", "tem", "um", "uma", "umas", "uns", "onde"]
+    """
+    an and are as at be been but by can could did do does for from had has have how if in
+    into is it its me my not of on or our should so than that the their them then there
+    these they this those to was we were what when where which while who why will with would
+    you your ao aos as com como da das de do dos em entre essa esse esta este eu foi isso
+    mais mas na nas no nos num numa ou para pela pelo por porque qual quais quando que se
+    sem ser seu sua sao são tem um uma umas uns onde
+    """.split()  # noqa: SIM905 - easier to read and edit than a list
 )
 
 
