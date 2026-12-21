@@ -946,6 +946,13 @@ de `… line N:`, as linhas que melhor casam com a pergunta (`retrieval/snippets
 do começo do chunk. Em 294 títulos de commit, o trecho passou a mostrar uma linha alterada
 pelo commit em 48% dos casos, contra 44% (12 melhores, 1 pior, p=0,003), com menos texto.
 
+**Memória.** `remember` e `record_episode` confirmam a gravação sem repetir o texto enviado.
+`recall(query=...)` ordena as notas pelas palavras da pergunta; sem filtro, as notas mais antigas
+que passam de 8.000 caracteres aparecem resumidas, e `key=` devolve o texto inteiro.
+`recall_episodes` procura a frase e, sem resultado, as palavras. Respostas vazias explicam o
+motivo. ABBA com agente local e 46 perguntas sobre notas reais: acertos 0,59 → 0,83 (p=0,003),
+tokens 9,5 mil → 4,7 mil, rodadas 4,4 → 2,4.
+
 `get_symbol` procura primeiro um chunk com o nome pedido (`retrieval/symbols.py`). Se não
 houver, procura no texto a linha que declara o nome (`kind=declaration`: constantes, campos,
 tipos) e, na falta dela, onde ele é usado (`kind=usage`). Contra a árvore sintática, com 400

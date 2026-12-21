@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 from .errors import ObservationError
 from .logging import get_logger
 from .models import RepoRef
+from .retrieval.snippets import rank_by_words
 from .server_models import (
     BootstrapResponse,
     CoOccurrenceResponse,
@@ -250,6 +252,12 @@ def remember_impl(
     return RememberResponse(ok=True, entry=entry_from_record(rec))
 
 
+# A repository's notes together can be longer than any answer should be.
+RECALL_CHARS = 8_000
+RECALL_PREVIEW_CHARS = 200
+_NOT_INDEXED = "The current project is not in the index, so it has no memory here."
+
+
 def recall_impl(
     app: AppContext,
     *,
@@ -259,22 +267,48 @@ def recall_impl(
     include_expired: bool,
     resolve_target_repo_id_fn: ResolveTargetRepoId,
     repo: str | None = None,
+    query: str | None = None,
 ) -> RecallResponse:
     repo_id = resolve_target_repo_id_fn(app, repo=repo)
     if repo_id is None:
-        return RecallResponse(entries=[], repo=None)
+        return RecallResponse(entries=[], repo=None, note=_NOT_INDEXED)
+    limit = max(1, min(limit, 200))
     rows = app.storage.recall(
         repo_id=repo_id,
         kind=kind,
         key=key,
-        limit=max(1, min(limit, 200)),
+        limit=200 if query else limit,
         include_expired=include_expired,
     )
-    repo_key = _lookup_repo_key(app.storage, repo_id) if rows else None
+    if query:
+        texts = [f"{row.kind} {row.key} {row.value}" for row in rows]
+        rows = [rows[position] for position in rank_by_words(query, texts)][:limit]
+    if not rows:
+        return RecallResponse(entries=[], repo=None, note=_what_exists(app, repo_id))
+    entries = [entry_from_record(row) for row in rows]
+    left, cut = RECALL_CHARS, 0
+    for position, entry in enumerate(entries):
+        left -= len(entry.value)
+        if left < 0 and position > 0 and len(entry.value) > RECALL_PREVIEW_CHARS:
+            left += len(entry.value) - RECALL_PREVIEW_CHARS
+            cut += 1
+            entry.value = entry.value[:RECALL_PREVIEW_CHARS].rstrip() + "…"
     return RecallResponse(
-        entries=[entry_from_record(row) for row in rows],
-        repo=repo_key,
+        entries=entries,
+        repo=_lookup_repo_key(app.storage, repo_id),
+        note=f"{cut} long values end in '…'. Pass key= or query= to read them in full."
+        if cut
+        else None,
     )
+
+
+def _what_exists(app: AppContext, repo_id: int) -> str:
+    """Tell an empty memory from a filter that matched nothing."""
+    counts = Counter(row.kind for row in app.storage.recall(repo_id=repo_id, limit=200))
+    if not counts:
+        return "This project has no memory yet. Save facts with remember()."
+    kinds = ", ".join(f"{kind} ({count})" for kind, count in counts.most_common())
+    return f"Nothing matches these filters. This project has: {kinds}."
 
 
 def forget_impl(
@@ -490,17 +524,26 @@ def recall_episodes_impl(
 ) -> RecallEpisodesResponse:
     repo_id = resolve_target_repo_id_fn(app, repo=repo)
     if repo_id is None:
-        return RecallEpisodesResponse(entries=[], repo=None)
+        return RecallEpisodesResponse(entries=[], repo=None, note=_NOT_INDEXED)
+    limit = max(1, min(limit, 200))
     rows = app.storage.recall_episodes(
-        repo_id=repo_id,
-        query=query,
-        limit=max(1, min(limit, 200)),
-        since_iso=since,
+        repo_id=repo_id, query=query, limit=limit, since_iso=since
     )
-    repo_key = _lookup_repo_key(app.storage, repo_id) if rows else None
+    if query and not rows:
+        # No episode has the exact phrase, so look for its words.
+        every = app.storage.recall_episodes(repo_id=repo_id, limit=200, since_iso=since)
+        texts = [" ".join([e.title, e.summary, *e.touched_files]) for e in every]
+        rows = [every[position] for position in rank_by_words(query, texts)][:limit]
+    if not rows:
+        total = len(app.storage.recall_episodes(repo_id=repo_id, limit=200))
+        return RecallEpisodesResponse(
+            entries=[],
+            repo=None,
+            note=f"Nothing matches. This project has {total} recorded episodes.",
+        )
     return RecallEpisodesResponse(
         entries=[episode_to_entry(row) for row in rows],
-        repo=repo_key,
+        repo=_lookup_repo_key(app.storage, repo_id),
     )
 
 

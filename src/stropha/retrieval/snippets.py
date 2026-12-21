@@ -8,6 +8,7 @@ what the code is, and spends the rest on the lines that match the query.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
@@ -24,6 +25,20 @@ _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 def _terms(text: str) -> set[str]:
     """Lower-case words, with identifiers split and plural endings dropped."""
     return {word.lower().rstrip("s") for word in _WORD.findall(_CAMEL.sub(" ", text))}
+
+
+def rank_by_words(query: str, texts: Sequence[str]) -> list[int]:
+    """Positions of the texts that share words with the query, best first.
+
+    Rare words count more, and texts far behind the best one are left out.
+    """
+    wanted = _terms(query)
+    found = [wanted & _terms(text) for text in texts]
+    counts = Counter(term for terms in found for term in terms)
+    scores = [sum(1 / counts[term] ** 0.5 for term in terms) for terms in found]
+    least = max(scores, default=0) * 0.4
+    order = sorted(range(len(texts)), key=lambda i: -scores[i])
+    return [i for i in order if scores[i] > 0 and scores[i] >= least]
 
 
 def focus(content: str, query: str, start_line: int, limit: int = SNIPPET_CHARS) -> str | None:
