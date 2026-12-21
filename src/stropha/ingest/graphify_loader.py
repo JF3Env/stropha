@@ -38,6 +38,7 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from ..config import get_config
 from ..logging import get_logger
@@ -113,6 +114,30 @@ class LoadResult:
             "edges_added": self.edges_added,
             "edges_deleted": self.edges_deleted,
         }
+
+
+def _node_communities(
+    payload: dict[str, Any], nodes: list[dict[str, Any]]
+) -> dict[str, tuple[int, str | None]]:
+    """Map node id to ``(community id, label)``.
+
+    Current graphify stores both on each node; older exports used the
+    top-level ``communities`` and ``community_labels`` maps.
+    """
+    found: dict[str, tuple[int, str | None]] = {}
+    labels = payload.get("community_labels") or {}
+    for raw_id, members in (payload.get("communities") or {}).items():
+        try:
+            community = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        for node_id in members or []:
+            found[str(node_id)] = (community, labels.get(str(community)))
+    for node in nodes:
+        value = node.get("community")
+        if "id" in node and isinstance(value, int):
+            found[str(node["id"])] = (value, node.get("community_name"))
+    return found
 
 
 class GraphifyLoader:
@@ -245,18 +270,7 @@ class GraphifyLoader:
         # NetworkX node-link uses ``links``; some exports use ``edges``.
         raw_edges = list(payload.get("links") or payload.get("edges") or [])
 
-        # Index communities. Top-level ``communities`` is a dict
-        # ``{community_id: [node_id, ...]}`` written by ``graphify.export.to_json``.
-        communities = payload.get("communities") or {}
-        community_labels = payload.get("community_labels") or {}
-        node_to_community: dict[str, int] = {}
-        for cid_str, members in communities.items():
-            try:
-                cid = int(cid_str)
-            except (TypeError, ValueError):
-                continue
-            for nid in members or []:
-                node_to_community[str(nid)] = cid
+        node_communities = _node_communities(payload, nodes)
 
         cur = self._storage._conn.cursor()
         # Phase C diff-load: compute incoming vs existing IDs, then issue
@@ -276,39 +290,41 @@ class GraphifyLoader:
         try:
             # ---- nodes diff ---------------------------------------------
             # Build incoming rows with prefixed node_id and repo_id column
-            incoming_node_rows = [
-                (
-                    self._prefix_node_id(str(n["id"])),
-                    str(n.get("label") or n["id"]),
-                    n.get("file_type"),
-                    n.get("source_file"),
-                    n.get("source_location"),
-                    node_to_community.get(str(n["id"])),
-                    community_labels.get(
-                        str(node_to_community.get(str(n["id"]))), None
-                    ) if node_to_community.get(str(n["id"])) is not None else None,
-                    self._repo_id,  # repo_id column (schema v7)
+            repo_filter = "repo_id IS NULL" if self._repo_id is None else "repo_id = ?"
+            repo_args = () if self._repo_id is None else (self._repo_id,)
+            existing_nodes = {
+                row[0]: tuple(row[i] for i in range(8))
+                for row in cur.execute(
+                    f"""SELECT node_id, label, file_type, source_file, source_location,
+                               community_id, community_label, repo_id
+                        FROM graph_nodes WHERE {repo_filter}""",
+                    repo_args,
+                ).fetchall()
+            }
+            incoming_node_rows = []
+            for n in nodes:
+                if "id" not in n:
+                    continue
+                node_id = self._prefix_node_id(str(n["id"]))
+                community_id, community_label = node_communities.get(str(n["id"]), (None, None))
+                known = existing_nodes.get(node_id)
+                if community_id is None and known is not None:
+                    # Fast graph updates skip clustering: keep the last known group.
+                    community_id, community_label = known[5], known[6]
+                incoming_node_rows.append(
+                    (
+                        node_id,
+                        str(n.get("label") or n["id"]),
+                        n.get("file_type"),
+                        n.get("source_file"),
+                        n.get("source_location"),
+                        community_id,
+                        community_label,
+                        self._repo_id,  # repo_id column (schema v7)
+                    )
                 )
-                for n in nodes
-                if "id" in n
-            ]
             incoming_node_ids = {r[0] for r in incoming_node_rows}
-
-            # Fetch existing node IDs scoped to this repo
-            if self._repo_id is not None:
-                existing_node_ids = {
-                    row[0] for row in cur.execute(
-                        "SELECT node_id FROM graph_nodes WHERE repo_id = ?",
-                        (self._repo_id,),
-                    ).fetchall()
-                }
-            else:
-                # Legacy mode: all nodes without repo_id
-                existing_node_ids = {
-                    row[0] for row in cur.execute(
-                        "SELECT node_id FROM graph_nodes WHERE repo_id IS NULL"
-                    ).fetchall()
-                }
+            existing_node_ids = set(existing_nodes)
 
             nodes_to_delete = existing_node_ids - incoming_node_ids
             if nodes_to_delete:
@@ -317,16 +333,16 @@ class GraphifyLoader:
                     [(nid,) for nid in nodes_to_delete],
                 )
 
-            # INSERT OR REPLACE is idempotent: same row stays same. The
-            # "added" count we report includes both genuinely new and
-            # row-content-changed nodes (we don't deep-compare).
-            if incoming_node_rows:
+            # Unchanged rows are left alone: rewriting them also rewrites their
+            # entries in every index of the table.
+            changed_rows = [r for r in incoming_node_rows if existing_nodes.get(r[0]) != r]
+            if changed_rows:
                 cur.executemany(
                     """INSERT OR REPLACE INTO graph_nodes
                        (node_id, label, file_type, source_file, source_location,
                         community_id, community_label, repo_id)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                    incoming_node_rows,
+                    changed_rows,
                 )
             nodes_added = len(incoming_node_ids - existing_node_ids)
 
@@ -447,7 +463,7 @@ class GraphifyLoader:
             nodes_loaded=len(nodes),
             edges_loaded=edges_loaded,
             edges_filtered=edges_filtered,
-            communities=len(communities),
+            communities=len({cid for cid, _ in node_communities.values()}),
             duration_ms=duration_ms,
             graph_path=str(self._graph_path),
             confidence_filter=self._confidence,

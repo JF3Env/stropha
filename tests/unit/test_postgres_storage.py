@@ -11,6 +11,7 @@ so it never touches real index data.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import time
@@ -35,6 +36,7 @@ from stropha.adapters.storage.postgres import (  # noqa: E402
 )
 from stropha.errors import StorageError  # noqa: E402
 from stropha.ingest.git_meta import RepoIdentity  # noqa: E402
+from stropha.ingest.graphify_loader import GraphifyLoader  # noqa: E402
 from stropha.models import Chunk  # noqa: E402
 
 BASE_DSN = os.environ.get("STROPHA_PG_DSN", "postgresql://stropha:stropha@127.0.0.1:54329/stropha")
@@ -1146,6 +1148,52 @@ def test_graph_fts_augmentation_matches_path_and_repo(store: PostgresStorage) ->
         if hit.rel_path == "shared.py"
     ] == ["sha256:t201"]
     assert store.search_bm25("repoaonlygraphterm", repo_id=repo_b) == []
+
+
+def test_graph_fts_augmentation_writes_only_what_changed(store: PostgresStorage) -> None:
+    repo_id = _seed(store)
+    path = store._raw.execute(
+        "SELECT rel_path FROM chunks WHERE repo_id = %s LIMIT 1;", (repo_id,)
+    ).fetchone()["rel_path"]
+    store._conn.execute(
+        "INSERT OR REPLACE INTO graph_nodes "
+        "(node_id, label, source_file, source_location, repo_id) VALUES (?, ?, ?, ?, ?)",
+        ("n", "onlyinthegraph", path, "L1", repo_id),
+    )
+    store.commit()
+
+    assert store.augment_fts_with_graph({repo_id + 1})["augmented"] == 0
+    assert store.search_bm25("onlyinthegraph") == []
+    first = store.augment_fts_with_graph({repo_id})
+    assert first["augmented"] > 0
+    assert store.search_bm25("onlyinthegraph")
+    again = store.augment_fts_with_graph({repo_id})
+    assert again == {"augmented": 0, "unchanged": first["augmented"], "missing_graph": 0}
+
+
+def test_graph_reload_writes_only_changed_nodes(store: PostgresStorage, tmp_path: Path) -> None:
+    repo_id = _seed(store)
+    graph = tmp_path / "graph.json"
+    nodes = [
+        {"id": "a", "label": "A", "source_file": "a.py", "community": 7, "community_name": "Auth"},
+        {"id": "b", "label": "B", "source_file": "b.py", "community": 7, "community_name": "Auth"},
+    ]
+
+    def load() -> dict[str, tuple]:
+        graph.write_text(json.dumps({"nodes": nodes, "links": []}))
+        GraphifyLoader(store, tmp_path, repo_id=repo_id, graph_path=graph).load()
+        rows = store._raw.execute(
+            "SELECT label, community_id, community_label, xmin::text AS version FROM graph_nodes;"
+        ).fetchall()
+        return {r["label"]: tuple(r.values())[1:] for r in rows}
+
+    before = load()
+    assert before["A"][:2] == (7, "Auth")
+    # A fast update has no communities and one renamed node.
+    nodes[:] = [{"id": "a", "label": "A", "source_file": "a.py"}, {"id": "b", "label": "B2"}]
+    after = load()
+    assert after["A"] == before["A"]  # same row version: not rewritten
+    assert after["B2"][:2] == (7, "Auth")
 
 
 def test_graph_fts_augmentation_preserves_null_repo_matching(

@@ -14,9 +14,11 @@ class _Result:
         *,
         one: dict[str, Any] | None = None,
         rows: list[dict[str, Any]] | None = None,
+        rowcount: int = 0,
     ) -> None:
         self._one = one
         self._rows = rows or []
+        self.rowcount = rowcount
 
     def fetchone(self) -> dict[str, Any] | None:
         return self._one
@@ -37,7 +39,7 @@ class _Raw:
             return _Result(one={"x": 1})
         if "SELECT DISTINCT ON (c.id)" in query:
             return _Result(rows=self.rows)
-        return _Result()
+        return _Result(rowcount=len(params) // 2 if "UPDATE chunks" in query else 0)
 
     def commit(self) -> None:
         self.commits += 1
@@ -54,7 +56,6 @@ def test_postgres_fts_augmentation_deduplicates_and_batches() -> None:
             "symbol": "Deployment/api",
             "content": f"replicas: {index}\n",
             "label": "Deployment",
-            "community_label": "GitOps",
             "source_location": f"L{index}",
         }
         for index in range(1_001)
