@@ -78,6 +78,13 @@ def test_large_vector_hnsw_expression_executes(pg_dsn: str) -> None:
         assert float(cur.fetchone()[0]) == pytest.approx(0.0)
 
 
+def test_full_text_query_drops_function_words() -> None:
+    assert pg_mod._pg_tsquery("how does the watcher retry") == "watcher | retry"
+    assert pg_mod._pg_tsquery("como o serviço libera a memória") == "serviço | libera | memória"
+    # A query made only of them still searches for something.
+    assert pg_mod._pg_tsquery("what is this") == "what | is | this"
+
+
 def test_scoped_read_serializes_concurrent_transactions() -> None:
     """psycopg's transaction stack is per-connection and LIFO.
 

@@ -146,13 +146,29 @@ def _scoped_read(method: Any) -> Any:
     return wrapped
 
 
+# Function words of English and Portuguese questions. They match most chunks, and
+# ``ts_rank_cd`` neither skips them nor weighs rare words higher, so they cost
+# time and blur the ranking.
+_QUERY_STOPWORDS = frozenset(
+    """
+    an and are as at be been but by can could did do does for from had has have how if in into
+    is it its me my not of on or our should so than that the their them then there these they
+    this those to was we were what when where which while who why will with would you your
+    ao aos as com como da das de do dos em entre essa esse esta este eu foi isso mais mas na
+    nas no nos num numa ou para pela pelo por porque qual quais quando que se sem ser seu sua
+    sao são tem um uma umas uns onde
+    """.split()
+)
+
+
 def _pg_tsquery(query: str) -> str:
     """Turn free text into a safe ``to_tsquery('simple', ...)`` OR-expression.
 
     Mirrors ``_sanitize_fts_query`` (CamelCase split + drop ≤1-char tokens) but
     emits Postgres tsquery syntax (``tok1 | tok2``) instead of FTS5's
     ``"tok1" OR "tok2"``. Tokens are lowercased and stripped to word chars so
-    the query never trips tsquery's grammar.
+    the query never trips tsquery's grammar. Function words are dropped unless
+    the query has nothing else.
     """
     import re
 
@@ -172,7 +188,8 @@ def _pg_tsquery(query: str) -> str:
         if token not in seen:
             seen.add(token)
             uniq.append(token)
-    return " | ".join(uniq)
+    content_words = [token for token in uniq if token not in _QUERY_STOPWORDS]
+    return " | ".join(content_words or uniq)
 
 
 # --------------------------------------------------------------------------
