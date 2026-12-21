@@ -22,6 +22,7 @@ from ..logging import get_logger
 from ..models import SearchHit
 from .graph import parse_location_to_line
 from .query_router import QueryIntent, RoutedQuery, is_graph_intent, route_query
+from .symbols import find_symbol
 
 if TYPE_CHECKING:
     from ..embeddings.base import Embedder
@@ -158,8 +159,7 @@ def smart_search(
                 unique.setdefault(node_id, node)
         hits = _graph_nodes_to_hits(list(unique.values())[:top_k])
     elif routed.intent == QueryIntent.GET_SYMBOL and routed.symbol:
-        scope: dict[str, Any] = {} if repo_id is None else {"repo_id": repo_id}
-        hits = storage.lookup_by_symbol(routed.symbol, limit=top_k, **scope)
+        hits = find_symbol(storage, routed.symbol, limit=top_k, repo_id=repo_id, usages=False)
     if hits:
         return SmartSearchResult(
             hits=hits, routed=routed, tool_used=routed.intent.value, graph_result=result
@@ -175,7 +175,7 @@ def smart_search(
 
     # Default: hybrid search
     engine = search_engine or SearchEngine(storage, embedder)
-    scope = {} if repo_id is None else {"repo_id": repo_id}
+    scope: dict[str, Any] = {} if repo_id is None else {"repo_id": repo_id}
     return SmartSearchResult(
         hits=engine.search(query, top_k=top_k, **scope),
         routed=routed,

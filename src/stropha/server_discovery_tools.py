@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .errors import StrophaError
+from .retrieval.symbols import find_symbol
 from .server_models import OutlineEntry, RepoSummary, SearchResult, SmartSearchResponse
 from .server_runtime import AppContext
 
@@ -73,10 +74,7 @@ def get_symbol_impl(
     repo_id: int | None,
 ) -> list[SearchResult]:
     bounded_limit = max(1, min(limit, 20))
-    if repo_id is None:
-        hits = app.storage.lookup_by_symbol(symbol, limit=bounded_limit)
-    else:
-        hits = app.storage.lookup_by_symbol(symbol, limit=bounded_limit, repo_id=repo_id)
+    hits = find_symbol(app.storage, symbol, limit=bounded_limit, repo_id=repo_id)
     return [to_result(hit) for hit in hits]
 
 

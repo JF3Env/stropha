@@ -8,9 +8,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 from typer.testing import CliRunner
 
 from stropha.cli import app as cli_app
+from stropha.errors import ObservationError
 from stropha.ingest.git_meta import RepoIdentity
 from stropha.models import Chunk, RepoRef, SearchHit
 from stropha.retrieval.query_router import QueryIntent, RoutedQuery
@@ -186,10 +188,12 @@ def test_mcp_search_rejects_relative_repository_selector() -> None:
 
     local = _hit("local", "github.com/example/local")
     app = _mcp_app([local], {"local": 7})
-    with patch("stropha.server._resolve_target_repo_id", return_value=None) as resolve:
-        response = search_code("shared", repo_url=".", ctx=_ctx(app))
+    with (
+        patch("stropha.server._resolve_target_repo_id", return_value=None) as resolve,
+        pytest.raises(ObservationError, match="not in the index"),
+    ):
+        search_code("shared", repo_url=".", ctx=_ctx(app))
 
-    assert response.results == []
     resolve.assert_called_once_with(app, repo=".")
 
 
@@ -306,12 +310,12 @@ def test_direct_graph_routes_fail_closed_when_current_repo_is_unresolved() -> No
 
     with patch("stropha.server._resolve_target_repo_id", return_value=None):
         results = [call() for call in calls]
-        symbol = server.get_symbol("Shared", ctx=_ctx(app))
+        with pytest.raises(ObservationError, match="not in the index"):
+            server.get_symbol("Shared", ctx=_ctx(app))
         blast = server.blast_radius_tool(["Shared"], ctx=_ctx(app))
         impact = server.test_impact_tool(["Shared"], ctx=_ctx(app))
         contracts = server.contract_tests_tool("Shared", ctx=_ctx(app))
 
-    assert symbol == []
     assert all(result["graph_loaded"] is False for result in results)
     assert all(result["message"] for result in results)
     assert blast.graph_loaded is False
@@ -325,10 +329,12 @@ def test_mcp_search_fails_closed_when_current_repo_cannot_be_resolved() -> None:
 
     app = _mcp_app([_hit("foreign", "github.com/example/foreign")], {"foreign": 8})
 
-    with patch("stropha.server._resolve_target_repo_id", return_value=None):
-        result = search_code("shared", ctx=_ctx(app))
+    with (
+        patch("stropha.server._resolve_target_repo_id", return_value=None),
+        pytest.raises(ObservationError, match="not in the index"),
+    ):
+        search_code("shared", ctx=_ctx(app))
 
-    assert result.results == []
     app.search_engine.search.assert_not_called()
 
 
@@ -370,9 +376,9 @@ def test_mcp_rejects_invalid_nonempty_repo_url() -> None:
     from stropha.server import search_code
 
     app = _mcp_app([_hit("local", "github.com/example/local")], {"local": 7})
-    result = search_code("shared", repo_url="not-a-git-url", ctx=_ctx(app))
+    with pytest.raises(ObservationError, match="'not-a-git-url' is not in the index"):
+        search_code("shared", repo_url="not-a-git-url", ctx=_ctx(app))
 
-    assert result.results == []
     app.search_engine.search.assert_not_called()
 
 
