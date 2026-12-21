@@ -233,13 +233,13 @@ def test_typescript_same_line_callbacks_emit_distinct_chunks(tmp_path: Path) -> 
     callbacks = [chunk for chunk in chunks if chunk.start_line == 17]
 
     assert {chunk.content.strip() for chunk in callbacks} == {
-        "(value) => value.level1 === 'E2E'",
+        "const caf\u00e9Indexes = schemaFields.filter((value) => value.level1 === 'E2E'",
         "(value) => value.coco_index",
     }
     assert len({chunk.chunk_id for chunk in chunks}) == len(chunks)
 
 
-def test_typescript_identical_same_line_callbacks_emit_one_chunk(tmp_path: Path) -> None:
+def test_typescript_identical_same_line_callbacks_do_not_repeat_the_line(tmp_path: Path) -> None:
     callback = "(value: any) => value.created_at"
     callback_line = (
         f"const dates = [assets.map({callback}), "
@@ -256,9 +256,9 @@ def test_typescript_identical_same_line_callbacks_emit_one_chunk(tmp_path: Path)
     )
 
     chunks = list(TreeSitterDispatchChunker().chunk([source]))
-    callbacks = [chunk for chunk in chunks if chunk.content.strip() == callback]
+    callbacks = [chunk.content.strip() for chunk in chunks if callback in chunk.content]
 
-    assert len(callbacks) == 1
+    assert callbacks == [f"const dates = [assets.map({callback}", callback]
     assert len({chunk.chunk_id for chunk in chunks}) == len(chunks)
 
 

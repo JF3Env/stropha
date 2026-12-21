@@ -202,6 +202,12 @@ Cada chunk no nível N referencia seu pai no nível N+1 via `parent_chunk_id`. I
 - **Markdown**: split por heading. Se uma seção tem code block grande, ele vira sub-chunk próprio (linkado).
 - **YAML de seed**: um chunk por entidade de topo (curso, capítulo, lição) — preserva estrutura aninhada.
 
+**Funções anônimas.** Em `const useBot = () => {…}`, `obj.salvar = (a) => {…}` ou
+`private onOpen = async () => {…}`, o chunk começa no início da instrução e recebe o nome da
+variável. Callbacks ficam sem símbolo, mas mantêm a linha inteira, por exemplo o título em
+`test("rejeita nomes vazios", () => {`. Antes, 68% das funções TypeScript e 29% das JavaScript
+estavam no índice sem nome.
+
 **Código fora de funções.** O `ast-generic` gera também chunks `kind=code` com tudo que
 nenhuma função contém: constantes, campos de classe, configuração e código dentro de
 callbacks anônimos (controllers Angular, por exemplo), em pedaços de até 3.000 caracteres.
