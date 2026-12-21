@@ -107,3 +107,16 @@ def test_graph_answers_keep_prose_and_tell_repositories_apart() -> None:
     slim = _slim("find_related", {"related": [doc, _node("f", repo_id=2)]})
     assert slim["related"][0] == doc
     assert slim["related"][1]["repo_id"] == 2
+
+
+def test_context_answers_carry_the_evidence_once() -> None:
+    inner = {"bundle": "text", "sections": [{"hits": [1]}], "total_tokens": 9}
+    full = {"bundle": "all", "retrieval": inner, "instructions": {"sources": [1], "n": 2}}
+    assert _slim("assemble_agent_context", full) == {
+        "bundle": "all",
+        "retrieval": {"bundle": "", "sections": [], "total_tokens": 9},
+        "instructions": {"sources": [], "n": 2},
+    }
+    assert _slim("assemble_context", inner)["sections"] == []
+    empty = {"bundle": "", "sections": [{"hits": [1]}]}
+    assert _slim("assemble_context", empty) == empty

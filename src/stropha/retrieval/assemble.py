@@ -45,7 +45,7 @@ from typing import Any
 
 from ..logging import get_logger
 from ..models import SearchHit
-from .packing import pack_to_budget
+from .packing import fill_with_code, pack_to_budget
 
 log = get_logger(__name__)
 
@@ -624,12 +624,12 @@ def assemble_context(
     spilled = len(pack.spilled)
 
     # 4. Re-partition packed hits back into sections (preserving order).
-    packed_set = {id(h) for h in pack.packed}
-    primary_packed = [h for h in primary_unique if id(h) in packed_set]
-    near_misses_packed = [h for h in near_miss_hits if id(h) in packed_set]
-    callers_packed = [h for h in caller_hits if id(h) in packed_set]
-    tests_packed = [h for h in test_hits if id(h) in packed_set]
-    rationale_packed = [h for h in rationale_hits if id(h) in packed_set]
+    filled, total_tokens = fill_with_code(storage, pack.packed, context_budget)
+    primary_packed = [filled[id(h)] for h in primary_unique if id(h) in filled]
+    near_misses_packed = [filled[id(h)] for h in near_miss_hits if id(h) in filled]
+    callers_packed = [filled[id(h)] for h in caller_hits if id(h) in filled]
+    tests_packed = [filled[id(h)] for h in test_hits if id(h) in filled]
+    rationale_packed = [filled[id(h)] for h in rationale_hits if id(h) in filled]
 
     sections = [
         AssembleSection(key="primary", title=_SECTION_ORDER[0][1],
@@ -656,7 +656,7 @@ def assemble_context(
         tests=len(tests_packed),
         rationale=len(rationale_packed),
         budget=context_budget,
-        total_tokens=pack.total_tokens,
+        total_tokens=total_tokens,
         spilled=spilled,
         truncated=truncated,
     )
@@ -664,7 +664,7 @@ def assemble_context(
         task=task,
         bundle=bundle,
         sections=sections,
-        total_tokens=pack.total_tokens,
+        total_tokens=total_tokens,
         budget_tokens=context_budget,
         spilled_count=spilled,
         truncated_oversize=truncated,
