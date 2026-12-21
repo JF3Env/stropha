@@ -301,8 +301,7 @@ class SearchResponse(BaseModel):
 class OutlineEntry(BaseModel):
     chunk_id: str
     kind: str
-    symbol: str | None
-    parent_chunk_id: str | None
+    symbol: str | None = None
     start_line: int
     end_line: int
 
@@ -320,7 +319,7 @@ class RepoSummary(BaseModel):
     head_commit: str | None = None
     files: int
     chunks: int
-    last_indexed_at: str | None
+    last_indexed_at: str | None = None
 
 
 class StatsPayload(BaseModel):

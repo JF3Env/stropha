@@ -117,8 +117,9 @@ def search_code_impl(
                 search_kwargs["repo_id"] = repo_id
             hits = app.search_engine.search(query, **search_kwargs)
     except stropha_error_cls as exc:
+        # An empty answer would tell the agent that nothing matches.
         log.warning("mcp.search_code.error", error=str(exc))
-        return SearchResponse(results=[], total_candidates=0, query=query, facets=None)
+        raise
     if recursive and hits:
         from .config import get_config
         from .retrieval.recursive import merge_hits

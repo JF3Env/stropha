@@ -111,7 +111,6 @@ def get_file_outline_impl(
             chunk_id=row["chunk_id"],
             kind=row["kind"],
             symbol=row["symbol"],
-            parent_chunk_id=row["parent_chunk_id"],
             start_line=int(row["start_line"]),
             end_line=int(row["end_line"]),
         )
