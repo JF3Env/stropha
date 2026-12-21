@@ -16,6 +16,7 @@ import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -49,7 +50,9 @@ class OnnxExecutionProvider:
         try:
             import onnxruntime as ort  # type: ignore[import-untyped]
         except ImportError as exc:  # pragma: no cover - FastEmbed normally provides it
-            raise EmbeddingError("ONNX Runtime is not installed. Run `uv sync --extra local`.") from exc
+            raise EmbeddingError(
+                "ONNX Runtime is not installed. Run `uv sync --extra local`."
+            ) from exc
         available = ort.get_available_providers()
         if self.required_provider not in available:
             raise EmbeddingError(
@@ -63,6 +66,89 @@ CPU_EXECUTION = OnnxExecutionProvider(
     providers=("CPUExecutionProvider",),
     install_hint="Install the standard ONNX Runtime package.",
 )
+
+
+@dataclass(frozen=True)
+class ExtraModel:
+    """ONNX model FastEmbed can run but does not list, under our own name.
+
+    ``max_tokens`` and ``run_batch`` change the embeddings, so they are fixed
+    per name (and the name is part of ``adapter_id``) instead of being config.
+    """
+
+    hf_repo: str
+    model_file: str
+    dim: int
+    max_tokens: int
+    # Texts per ONNX run. Dynamic int8 quantization scales activations over the
+    # whole padded batch, so with more than 1 a vector depends on its neighbours.
+    # On CPU, 1 is also faster: no padding is computed.
+    run_batch: int
+    license: str
+
+
+EXTRA_MODELS: dict[str, ExtraModel] = {
+    # The model accepts 8192 tokens, but one padded batch of texts that long
+    # needs tens of GB. 512 matches the previous default model's window.
+    "jinaai/jina-embeddings-v2-base-code-int8": ExtraModel(
+        hf_repo="jinaai/jina-embeddings-v2-base-code",
+        model_file="onnx/model_quantized.onnx",
+        dim=768,
+        max_tokens=512,
+        run_batch=1,
+        license="apache-2.0",
+    ),
+    # Full-precision weights of the same model: what a GPU server runs (int8
+    # kernels are CPU-only) and what its CPU fallback must match.
+    "jinaai/jina-embeddings-v2-base-code-fp32": ExtraModel(
+        hf_repo="jinaai/jina-embeddings-v2-base-code",
+        model_file="onnx/model.onnx",
+        dim=768,
+        max_tokens=512,
+        run_batch=1,
+        license="apache-2.0",
+    ),
+}
+
+
+def _register_extra_model(name: str, extra: ExtraModel) -> None:
+    """Teach FastEmbed about ``name``. Safe to call again on model reload."""
+    from fastembed import TextEmbedding
+    from fastembed.common.model_description import ModelSource, PoolingType
+
+    if any(m["model"].lower() == name.lower() for m in TextEmbedding.list_supported_models()):
+        return
+    TextEmbedding.add_custom_model(
+        model=name,
+        pooling=PoolingType.MEAN,
+        normalization=True,
+        sources=ModelSource(hf=extra.hf_repo),
+        dim=extra.dim,
+        model_file=extra.model_file,
+        license=extra.license,
+    )
+
+
+def _extra_model_dir(extra: ExtraModel) -> str:
+    """Return the local directory of an extra model, downloading it once.
+
+    FastEmbed treats a repo as cached when any of its files are, so two weight
+    files of one repo would shadow each other; check for the exact file here.
+    """
+    from huggingface_hub import snapshot_download
+
+    options: dict[str, Any] = {
+        "repo_id": extra.hf_repo,
+        "allow_patterns": [extra.model_file, "*.json"],
+        "cache_dir": Path.home() / ".cache" / "stropha" / "models",
+    }
+    try:
+        path = str(snapshot_download(**options, local_files_only=True))
+        if (Path(path) / extra.model_file).is_file():
+            return path
+    except OSError:
+        pass  # not cached yet
+    return str(snapshot_download(**options))
 
 
 class FastEmbedEngine:
@@ -97,9 +183,7 @@ class FastEmbedEngine:
         try:
             import fastembed  # type: ignore[import-untyped]  # noqa: F401
         except ImportError as exc:  # pragma: no cover
-            raise EmbeddingError(
-                "fastembed package is not installed. Run `uv sync`."
-            ) from exc
+            raise EmbeddingError("fastembed package is not installed. Run `uv sync`.") from exc
         execution.ensure_available()
         with self._session() as session:
             probe = next(iter(session.embed(["probe"])))
@@ -115,13 +199,22 @@ class FastEmbedEngine:
     def _load(self) -> Any:
         from fastembed import TextEmbedding
 
+        extra = EXTRA_MODELS.get(self._model_name)
+        options: dict[str, Any] = {}
         try:
-            return TextEmbedding(
+            if extra is not None:
+                _register_extra_model(self._model_name, extra)
+                options["specific_model_path"] = _extra_model_dir(extra)
+            model: Any = TextEmbedding(
                 model_name=self._model_name,
                 providers=list(self._execution.providers),
                 threads=self._threads,
                 enable_cpu_mem_arena=self._memory_arena,
+                **options,
             )
+            if extra is not None:
+                model.model.tokenizer.enable_truncation(max_length=extra.max_tokens)
+            return model
         except Exception as exc:
             raise EmbeddingError(f"fastembed failed to load {self._model_name!r}: {exc}") from exc
 
@@ -187,7 +280,9 @@ class FastEmbedEngine:
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         try:
             with self._session() as session:
-                return [list(v) for v in session.embed(list(texts))]
+                extra = EXTRA_MODELS.get(self._model_name)
+                options = {} if extra is None else {"batch_size": extra.run_batch}
+                return [list(v) for v in session.embed(list(texts), **options)]
         except EmbeddingError:
             raise
         except Exception as exc:
@@ -208,7 +303,10 @@ class LocalEmbedderConfig(BaseModel):
 
     model: str = Field(
         default="mixedbread-ai/mxbai-embed-large-v1",
-        description="HuggingFace model id supported by fastembed.",
+        description=(
+            "HuggingFace model id supported by fastembed, or one of the extra "
+            "models: " + ", ".join(EXTRA_MODELS) + "."
+        ),
     )
     batch_size: int = Field(default=32, ge=1, le=512)
     threads: int | None = Field(

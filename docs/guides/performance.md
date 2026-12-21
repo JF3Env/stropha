@@ -136,6 +136,18 @@ The local adapter is the normal no-key default and currently uses
 `mixedbread-ai/mxbai-embed-large-v1` unless configured otherwise. Model weights
 download on first use.
 
+For code on CPU, `jinaai/jina-embeddings-v2-base-code-int8` is smaller and
+faster. On PostgreSQL, switch an existing index without calling the enricher LLM
+again; `index --rebuild` with another dimension drops every repository's chunks
+and the enrichment cache instead:
+
+```bash
+stropha reembed --model jinaai/jina-embeddings-v2-base-code-int8   # daemon may stay up
+# stop the daemon, then:
+stropha reembed --model jinaai/jina-embeddings-v2-base-code-int8 --apply
+# set pipeline.embedder.config.model to the same name and start the daemon
+```
+
 Hardware-specific adapters have different optional dependencies. Inspect the
 live registry and schema rather than relying on a copied adapter inventory:
 

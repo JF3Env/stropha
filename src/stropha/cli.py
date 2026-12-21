@@ -1119,6 +1119,84 @@ def vacuum() -> None:
         raise typer.Exit(code=1) from exc
 
 
+@app.command()
+def reembed(
+    model: str = typer.Option(..., "--model", help="Model for the `local` embedder."),
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Switch the index to the new vectors. Stop the MCP daemon first.",
+    ),
+    batch_size: int = typer.Option(32, "--batch-size", min=1, max=512),
+    threads: int | None = typer.Option(None, "--threads", min=1),
+) -> None:
+    """Move every indexed repository to another local embedding model.
+
+    Reuses the stored chunk text, so no file is re-read and no enricher LLM is
+    called. Without --apply it only prepares the new vectors: that step can run
+    while the daemon serves searches, and resumes if interrupted. PostgreSQL only.
+    """
+    from .adapters.embedder.local import LocalEmbedder, LocalEmbedderConfig
+    from .adapters.storage.postgres import PostgresStorage, PostgresStorageConfig
+
+    storage_config = load_pipeline_config().get("storage", {})
+    if storage_config.get("adapter") != "postgres":
+        console.print("[red]`stropha reembed` supports only the postgres storage adapter.[/red]")
+        raise typer.Exit(code=1)
+    pg_config = PostgresStorageConfig(**(storage_config.get("config") or {}))
+    try:
+        embedder = LocalEmbedder(
+            LocalEmbedderConfig(
+                model=model, batch_size=batch_size, threads=threads, memory_arena=False
+            )
+        )
+        with PostgresStorage(
+            pg_config, embedding_dim=PostgresStorage.read_index_dim(pg_config)
+        ) as storage:
+            if apply and not storage.try_acquire_index_lock():
+                raise StrophaError("Another indexer is running. Stop it and retry.")
+            try:
+                if storage.uses_embedder(embedder.adapter_id, embedder.model_name):
+                    console.print(f"All chunks already use {embedder.adapter_id}.")
+                    if not apply:
+                        return
+                else:
+                    storage.prepare_reembed()
+                    pending = storage.pending_reembed(embedder.adapter_id)
+                    console.print(f"{len(pending)} texts to embed with {embedder.adapter_id}")
+                    for start in range(0, len(pending), batch_size):
+                        texts = storage.load_reembed_texts(pending[start : start + batch_size])
+                        if texts:
+                            vectors = embedder.embed_documents(list(texts.values()))
+                            storage.stage_reembedded(
+                                embedder.adapter_id, dict(zip(texts, vectors, strict=True))
+                            )
+                        done = min(start + batch_size, len(pending))
+                        if done == len(pending) or (start // batch_size) % 20 == 0:
+                            console.print(f"  {done}/{len(pending)}")
+                    if not apply:
+                        console.print("Vectors ready. Stop the daemon and rerun with --apply.")
+                        return
+                    updated = storage.apply_reembed(
+                        embedder_id=embedder.adapter_id, model=embedder.model_name, dim=embedder.dim
+                    )
+                    console.print(
+                        f"[green]Done.[/green] {updated} chunks now use {embedder.adapter_id}. "
+                        "Set pipeline.embedder.config.model to this model before starting the daemon."
+                    )
+                console.print("Updating graph node vectors...")
+                failed = Pipeline.refresh_graph_vectors(storage, embedder)
+                if failed:
+                    raise StrophaError(f"{failed} graph nodes failed; rerun with --apply.")
+                console.print("[green]Graph node vectors are current.[/green]")
+            finally:
+                if apply:
+                    storage.release_index_lock()
+    except StrophaError as exc:
+        console.print(f"[red]Re-embedding failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+
 # ---------------------------------------------------------------------------
 # Pipeline introspection (Phase 1 — embedder + enricher are adapter-aware;
 # other stages still appear as "legacy" until later phases migrate them).

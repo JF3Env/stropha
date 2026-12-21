@@ -205,6 +205,13 @@ _UPSERT_PK: dict[str, list[str]] = {
 _INDEX_LOCK_KEY = 0x53545250  # "STRP"
 _FTS_AUGMENT_BATCH_SIZE = 1_000
 
+# pgvector applies WHERE after the HNSW scan, which yields only
+# ``hnsw.ef_search`` (default 40) rows for the whole table. A repo-scoped query
+# could then return few or no rows, so scopes up to this size are ranked exactly
+# (about 60 ms for 48,000 chunks of 768 dims).
+_EXACT_SCAN_MAX_CHUNKS = 100_000
+_HNSW_EF_SEARCH_MAX = 1_000
+
 # Columns introduced after their tables first shipped. PostgreSQL's
 # CREATE TABLE IF NOT EXISTS does not add them to an existing table, so mirror
 # SQLite's guarded forward migrations explicitly.
@@ -1026,6 +1033,152 @@ class PostgresStorage:
                 "Stop the MCP daemon or retry after active searches finish."
             ) from exc
         self._raw.commit()
+
+    # ----- re-embedding with another model ----------------------------------
+
+    @staticmethod
+    def read_index_dim(config: PostgresStorageConfig) -> int:
+        """Return the stored embedding dim without building an embedder."""
+        import psycopg
+
+        try:
+            with psycopg.connect(config.dsn) as conn:
+                row = conn.execute("SELECT value FROM meta WHERE key = 'embedding_dim';").fetchone()
+        except psycopg.Error as exc:
+            raise StorageError(f"Could not read the index dimension: {exc}") from exc
+        if row is None:
+            raise StorageError("The index is empty; run `stropha index` instead.")
+        return int(row[0])
+
+    def prepare_reembed(self) -> None:
+        """Create the staging table for vectors of a new embedding model.
+
+        Staged vectors are keyed by the exact text they were computed from, so
+        an interrupted run resumes and chunks edited meanwhile are picked up.
+        """
+        self._raw.execute(
+            """
+            CREATE TABLE IF NOT EXISTS reembed_staging (
+                embedder_id text NOT NULL,
+                text_md5    text NOT NULL,
+                embedding   vector NOT NULL,
+                PRIMARY KEY (embedder_id, text_md5)
+            );
+            """
+        )
+        self._raw.commit()
+
+    def uses_embedder(self, embedder_id: str, model: str) -> bool:
+        """Whether every chunk already carries this embedder's vectors."""
+        row = self._raw.execute(
+            "SELECT EXISTS (SELECT 1 FROM chunks WHERE embedding_model <> %s) AS other;",
+            (model,),
+        ).fetchone()
+        same_id = self.get_meta("active_embedder_id") == embedder_id
+        self._raw.commit()
+        return same_id and not row["other"]
+
+    def pending_reembed(self, embedder_id: str) -> list[int]:
+        """One chunk id per distinct text with no staged vector, shortest first."""
+        rows = self._raw.execute(
+            """
+            SELECT t.id FROM (
+                SELECT md5(COALESCE(embedding_text, content)) AS text_md5,
+                       min(id) AS id,
+                       min(length(COALESCE(embedding_text, content))) AS size
+                FROM chunks GROUP BY 1
+            ) t
+            WHERE NOT EXISTS (
+                SELECT 1 FROM reembed_staging s
+                WHERE s.embedder_id = %s AND s.text_md5 = t.text_md5
+            )
+            ORDER BY t.size, t.text_md5;
+            """,
+            (embedder_id,),
+        ).fetchall()
+        self._raw.commit()
+        return [int(row["id"]) for row in rows]
+
+    def load_reembed_texts(self, chunk_ids: list[int]) -> dict[str, str]:
+        """Return ``{text hash: text}`` for the chunks that still exist."""
+        rows = self._raw.execute(
+            """
+            SELECT md5(COALESCE(embedding_text, content)) AS text_md5,
+                   COALESCE(embedding_text, content) AS text
+            FROM chunks WHERE id = ANY(%s);
+            """,
+            (chunk_ids,),
+        ).fetchall()
+        self._raw.commit()
+        return {row["text_md5"]: row["text"] for row in rows}
+
+    def stage_reembedded(self, embedder_id: str, vectors: dict[str, list[float]]) -> None:
+        with self._raw.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO reembed_staging(embedder_id, text_md5, embedding) "
+                "VALUES (%s, %s, %s::vector) ON CONFLICT DO NOTHING;",
+                [(embedder_id, key, _vec_literal(vector)) for key, vector in vectors.items()],
+            )
+        self._raw.commit()
+
+    def apply_reembed(self, *, embedder_id: str, model: str, dim: int) -> int:
+        """Swap every chunk to its staged vector in one transaction.
+
+        Chunk rows, graph, memory and the enrichment cache are kept; only the
+        primary vector space and its identity change. Any failure rolls back
+        to the old vectors. The caller must hold the index lock.
+        """
+        import psycopg
+
+        hnsw_expression = _hnsw_index_expression("embedding", dim)
+        try:
+            with self._raw.cursor() as cur:
+                cur.execute(f"SET LOCAL lock_timeout = '{_MIGRATE_LOCK_TIMEOUT}';")
+                cur.execute("LOCK TABLE chunks, files IN ACCESS EXCLUSIVE MODE;")
+                cur.execute("DROP INDEX IF EXISTS idx_chunks_embedding;")
+                cur.execute(
+                    "ALTER TABLE chunks ALTER COLUMN embedding "
+                    f"TYPE vector({dim}) USING NULL::vector({dim});"
+                )
+                cur.execute(
+                    f"""
+                    UPDATE chunks c
+                    SET embedding = s.embedding::vector({dim}),
+                        embedding_model = %s, embedding_dim = %s
+                    FROM reembed_staging s
+                    WHERE s.embedder_id = %s
+                      AND s.text_md5 = md5(COALESCE(c.embedding_text, c.content));
+                    """,
+                    (model, dim, embedder_id),
+                )
+                updated = int(cur.rowcount)
+                cur.execute("SELECT COUNT(*) AS n FROM chunks WHERE embedding IS NULL;")
+                missing = int(cur.fetchone()["n"])
+                if missing:
+                    raise StorageError(f"{missing} chunks have no new vector; nothing was changed.")
+                if hnsw_expression is not None:
+                    cur.execute(
+                        f"CREATE INDEX idx_chunks_embedding ON chunks USING hnsw ({hnsw_expression});"
+                    )
+                cur.execute(
+                    "UPDATE files SET last_embedder_model = %s "
+                    "WHERE last_embedder_model IS NOT NULL;",
+                    (model,),
+                )
+                self.set_meta("embedding_dim", str(dim))
+                self.set_meta("active_embedder_id", embedder_id)
+                cur.execute("DELETE FROM reembed_staging WHERE embedder_id = %s;", (embedder_id,))
+        except psycopg.errors.LockNotAvailable as exc:
+            self._raw.rollback()
+            raise StorageError(
+                "Timed out waiting for active Postgres readers. Stop the MCP daemon and retry."
+            ) from exc
+        except BaseException:
+            self._raw.rollback()
+            raise
+        self._raw.commit()
+        self._dim = dim
+        return updated
 
     # ----- Stage contract -------------------------------------------------
 
@@ -2643,7 +2796,25 @@ class PostgresStorage:
         if repo_id is not None:
             params.append(repo_id)
         params.extend([vec, k])
-        with self._read_connection() as connection:
+        with self._read_connection() as connection, connection.transaction():
+            exact = False
+            if repo_id is not None:
+                size = connection.execute(
+                    "SELECT COUNT(*) AS n FROM "
+                    "(SELECT 1 FROM chunks WHERE repo_id = %s LIMIT %s) scope;",
+                    (repo_id, _EXACT_SCAN_MAX_CHUNKS + 1),
+                ).fetchone()
+                exact = int(size["n"]) <= _EXACT_SCAN_MAX_CHUNKS
+            if exact:
+                # Adding 0 keeps the order but cannot use the HNSW index.
+                order_expression = f"({distance_expression}) + 0"
+            else:
+                order_expression = distance_expression
+                ef_search = _HNSW_EF_SEARCH_MAX if repo_id is not None else max(100, 2 * k)
+                connection.execute(
+                    "SELECT set_config('hnsw.ef_search', %s, true);",
+                    (str(min(_HNSW_EF_SEARCH_MAX, ef_search)),),
+                )
             rows = connection.execute(
                 f"""
                 SELECT {_REPO_COLS}, {distance_expression} AS distance
@@ -2651,7 +2822,7 @@ class PostgresStorage:
                 LEFT JOIN files f ON f.repo_id = c.repo_id AND f.rel_path = c.rel_path
                 WHERE c.embedding IS NOT NULL
                   {repo_clause}
-                ORDER BY {distance_expression}
+                ORDER BY {order_expression}
                 LIMIT %s;
                 """,
                 params,
