@@ -79,8 +79,10 @@ def detect(path: Path) -> RepoIdentity:
     head_commit = _run_git(["rev-parse", "HEAD"], cwd=root)
     raw_url = _run_git(["remote", "get-url", "origin"], cwd=root)
 
-    if raw_url is None:
-        # Git repo but no `origin` remote configured.
+    if raw_url is not None and "://" not in raw_url and not _SSH_SHORT_RE.match(raw_url):
+        raw_url = None  # cloned from a local folder: the path identifies nothing
+    if raw_url is None or raw_url.startswith("file://"):
+        # Git repo with no `origin` remote on another host.
         return RepoIdentity(
             normalized_key=f"local:{root}",
             remote_url=None,

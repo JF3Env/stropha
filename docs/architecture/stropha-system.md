@@ -202,6 +202,14 @@ Cada chunk no nível N referencia seu pai no nível N+1 via `parent_chunk_id`. I
 - **Markdown**: split por heading. Se uma seção tem code block grande, ele vira sub-chunk próprio (linkado).
 - **YAML de seed**: um chunk por entidade de topo (curso, capítulo, lição) — preserva estrutura aninhada.
 
+**Código fora de funções.** O `ast-generic` gera também chunks `kind=code` com tudo que
+nenhuma função contém: constantes, campos de classe, configuração e código dentro de
+callbacks anônimos (controllers Angular, por exemplo), em pedaços de até 3.000 caracteres.
+Trechos só com imports, comentários ou chaves ficam de fora. Antes disso, 51% das linhas de
+JavaScript, 43% de Go, 23% de TypeScript e 16% de Python não eram pesquisáveis. ABBA com 390
+títulos de commit em três repositórios: recall de arquivos de 0,533 para 0,572 (32 melhores,
+7 piores, p=0,0001), com 9 ms a mais por busca.
+
 #### 3.3.2 Janelas de contexto
 
 Cada chunk tem dois "raios" de contexto adicional, **não embeddados** mas retornáveis:
