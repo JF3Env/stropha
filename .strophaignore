@@ -10,6 +10,34 @@
 **/.nuxt/**
 **/out/**
 
+# Dependencies and tool state (matters for folders without a .gitignore)
+**/.venv*/**
+**/venv/**
+**/site-packages/**
+**/__pycache__/**
+**/vendor/**
+**/bower_components/**
+**/Pods/**
+**/.pnpm-store/**
+**/.gradle/**
+**/.idea/**
+**/.terraform/**
+**/cmake-build-*/**
+**/DerivedDataCache/**
+**/Intermediate/**
+**/.*profile*/**
+**/perfil/**
+
+# Credentials
+**/.env*
+**/*.env.json
+**/*.tfstate*
+**/credentials*.json
+**/client_secret*.json
+**/service-account*.json
+**/secrets.y*ml
+**/secrets.json
+
 # Lockfiles
 **/*.lock
 **/package-lock.json

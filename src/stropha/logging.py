@@ -20,6 +20,8 @@ def configure_logging(level: str = "INFO") -> None:
         stream=sys.stderr,
         level=log_level,
     )
+    # httpx logs every request at INFO: one line per embedding batch or LLM call.
+    logging.getLogger("httpx").setLevel(max(log_level, logging.WARNING))
 
     processors: list = [
         structlog.contextvars.merge_contextvars,
