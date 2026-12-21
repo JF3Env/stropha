@@ -145,7 +145,7 @@ def graph_loaded(storage: Storage, *, repo_id: int | None = None) -> bool:
 _LOC_LINE = re.compile(r"L?(\d+)")
 
 
-def _parse_location_to_line(loc: str | None) -> int | None:
+def parse_location_to_line(loc: str | None) -> int | None:
     """Best-effort: convert ``'L42'`` / ``'42'`` / ``'42:5'`` into ``42``."""
     if not loc:
         return None
@@ -289,7 +289,7 @@ def _text_call_sites(
 
 def _hydrate_node(storage: Storage, row: sqlite3.Row) -> GraphNode:
     """Take a graph_nodes row and (when possible) attach a chunk snippet."""
-    line = _parse_location_to_line(row["source_location"])
+    line = parse_location_to_line(row["source_location"])
     rel_path = row["source_file"]
     # Get repo_id if present in the row (schema v7)
     repo_id = row["repo_id"] if "repo_id" in row.keys() else None
@@ -586,6 +586,7 @@ def get_community(
     repo_args = (repo_id,) if repo_id is not None else ()
     rows = cur.execute(
         f"SELECT * FROM graph_nodes WHERE community_id = ?{repo_clause} "
+        "AND COALESCE(source_file, 'unknown') <> '' "  # skips built-ins such as Any
         "ORDER BY label LIMIT ?",
         (cid, *repo_args, limit),
     ).fetchall()

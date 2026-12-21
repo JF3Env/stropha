@@ -401,7 +401,13 @@ class TestSmartSearchUsesRouter:
             confidence=0.9,
             reason="benchmark route",
         )
-        graph_result = {"paths": []} if intent == QueryIntent.TRACE_FEATURE else {}
+        node = {
+            "node_id": "42:foo",
+            "label": "foo()",
+            "source_file": "src/foo.py",
+            "source_location": "L12",
+        }
+        graph_result = {key: [node] for key in ("callers", "tests", "related", "nodes")}
         with (
             patch("stropha.retrieval.graph.graph_loaded", return_value=True),
             patch(f"stropha.retrieval.graph.{patched}", return_value=graph_result) as dispatch,
@@ -415,6 +421,7 @@ class TestSmartSearchUsesRouter:
             )
 
         assert result.tool_used == tool
+        assert [(hit.rel_path, hit.start_line) for hit in result.hits] == [("src/foo.py", 12)]
         assert dispatch.call_args.kwargs["repo_id"] == 42
 
     def test_symbol_route_preserves_repository_scope(self) -> None:
@@ -429,12 +436,74 @@ class TestSmartSearchUsesRouter:
             reason="benchmark route",
         )
         storage = MagicMock()
-        storage.lookup_by_symbol.return_value = []
+        storage.lookup_by_symbol.return_value = [MagicMock()]
 
         result = smart_search("q", storage, MagicMock(), router=router, repo_id=42)
 
         assert result.tool_used == "get_symbol"
         storage.lookup_by_symbol.assert_called_once_with("Foo", limit=10, repo_id=42)
+
+    def test_caller_route_includes_calls_the_graph_missed(self) -> None:
+        from stropha.retrieval.smart_search import smart_search
+
+        site = {"path": "src/b.py", "line": 7, "in_symbol": "tick", "text": "pool.save()"}
+        with (
+            patch("stropha.retrieval.graph.graph_loaded", return_value=True),
+            patch(
+                "stropha.retrieval.graph.find_callers",
+                return_value={"callers": [], "text_call_sites": [site]},
+            ),
+        ):
+            result = smart_search("who calls save", MagicMock(), MagicMock(), repo_id=42)
+
+        (hit,) = result.hits
+        assert (hit.rel_path, hit.start_line, hit.symbol, hit.snippet) == (
+            "src/b.py",
+            7,
+            "tick",
+            "pool.save()",
+        )
+
+    def test_route_without_results_searches_and_says_so(self) -> None:
+        from stropha.retrieval.smart_search import smart_search
+
+        engine = MagicMock()
+        engine.search.return_value = ["hit"]
+        with (
+            patch("stropha.retrieval.graph.graph_loaded", return_value=True),
+            patch("stropha.retrieval.graph.find_callers", return_value={"callers": []}),
+        ):
+            result = smart_search(
+                "who calls save", MagicMock(), MagicMock(), search_engine=engine, repo_id=42
+            )
+
+        assert result.hits == ["hit"] and result.tool_used == "search_code"
+        assert "find_callers found nothing for 'save'" in result.routed.reason
+
+    @pytest.mark.parametrize(
+        ("query", "intent"),
+        [
+            ("which tests cover save_all", QueryIntent.FIND_TESTS),
+            ("what tests use save_all", QueryIntent.FIND_TESTS),
+            ("quais testes cobrem save_all", QueryIntent.FIND_TESTS),
+            ("testes de save_all", QueryIntent.FIND_TESTS),
+            ("quem chama save_all", QueryIntent.FIND_CALLERS),
+            ("onde save_all é usada", QueryIntent.FIND_CALLERS),
+            ("onde está definida save_all", QueryIntent.GET_SYMBOL),
+            ("who calls save_all", QueryIntent.FIND_CALLERS),
+            ("who calls save_all in the pipeline?", QueryIntent.FIND_CALLERS),
+            ("como a fila evita dois gravadores", QueryIntent.SEARCH_CODE),
+            ("find callers of a symbol in the graph", QueryIntent.SEARCH_CODE),
+            ("how are nodes related and then ranked", QueryIntent.SEARCH_CODE),
+            ("where is non-blocking trace event enqueueing done", QueryIntent.SEARCH_CODE),
+        ],
+    )
+    def test_questions_reach_the_right_tool(self, query: str, intent: QueryIntent) -> None:
+        from stropha.retrieval.query_router import route_query
+
+        routed = route_query(query, use_llm=False)
+        assert routed.intent == intent
+        assert routed.symbol == (None if intent == QueryIntent.SEARCH_CODE else "save_all")
 
     def test_trace_route_converts_flat_graph_nodes_to_hits(self) -> None:
         from stropha.retrieval.smart_search import smart_search

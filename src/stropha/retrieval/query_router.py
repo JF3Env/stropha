@@ -58,6 +58,12 @@ _SYMBOL = r"[`'\"]?([A-Z_a-z]\w*(?:\.[A-Z_a-z]\w*)*)[`'\"]?"
 
 _INTENT_PATTERNS: list[tuple[re.Pattern, QueryIntent, int | None]] = [
     # find_callers patterns - be specific about what precedes the symbol
+    # Before the caller patterns: "which tests use X" asks for tests.
+    (re.compile(rf"tests?\s+(?:that\s+)?(?:covers?|covering|exercises?|checks?|uses?|calls?)\s+(?:the\s+)?{_SYMBOL}", re.I), QueryIntent.FIND_TESTS, 1),
+    (re.compile(rf"testes?\s+(?:que\s+)?(?:cobrem?|exercitam?|verificam?|usam?|chamam?|de|do|da|para)\s+(?:[oa]\s+)?{_SYMBOL}", re.I), QueryIntent.FIND_TESTS, 1),
+    (re.compile(rf"(?:quem|o\s+que)\s+(?:chama|usa|invoca|utiliza)\s+(?:[oa]\s+)?{_SYMBOL}", re.I), QueryIntent.FIND_CALLERS, 1),
+    (re.compile(rf"onde\s+(?:[oa]\s+)?{_SYMBOL}\s+(?:é|e|está\s+sendo)\s+(?:chamad|usad|invocad|utilizad)[oa]", re.I), QueryIntent.FIND_CALLERS, 1),
+    (re.compile(rf"onde\s+(?:está|esta|fica|é)\s+(?:definid[oa]\s+)?(?:[oa]\s+)?{_SYMBOL}(?:\s+definid[oa])?$", re.I), QueryIntent.GET_SYMBOL, 1),
     (re.compile(rf"(?:what|who|which)\s+(?:\w+\s+)?(?:calls?|invokes?|uses?)\s+(?:the\s+)?{_SYMBOL}", re.I), QueryIntent.FIND_CALLERS, 1),
     (re.compile(rf"callers?\s+(?:of|for)\s+{_SYMBOL}", re.I), QueryIntent.FIND_CALLERS, 1),
     (re.compile(rf"{_SYMBOL}\s+(?:is\s+)?called\s+(?:by|from|where)", re.I), QueryIntent.FIND_CALLERS, 1),
@@ -66,7 +72,7 @@ _INTENT_PATTERNS: list[tuple[re.Pattern, QueryIntent, int | None]] = [
     # find_tests patterns
     (re.compile(rf"tests?\s+(?:for|of|covering)\s+{_SYMBOL}", re.I), QueryIntent.FIND_TESTS, 1),
     (re.compile(rf"how\s+is\s+{_SYMBOL}\s+tested", re.I), QueryIntent.FIND_TESTS, 1),
-    (re.compile(rf"what\s+tests?\s+{_SYMBOL}", re.I), QueryIntent.FIND_TESTS, 1),
+    (re.compile(rf"what\s+tests?\s+{_SYMBOL}$", re.I), QueryIntent.FIND_TESTS, 1),
     (re.compile(rf"test\s+coverage\s+(?:for|of)\s+{_SYMBOL}", re.I), QueryIntent.FIND_TESTS, 1),
     
     # find_related patterns
@@ -116,13 +122,29 @@ Query: "tests for UserService.authenticate"
 """
 
 
+_IDENTIFIER = re.compile(r"[_.]|[a-z][A-Z]|[`'\"]")
+
+
+def _is_direct_question(query: str, match: re.Match[str], intent: QueryIntent) -> bool:
+    """Reject patterns that only occur inside a longer description.
+
+    "find callers of a symbol in the graph" is not about a symbol named "a".
+    A plain word counts only when it ends the question.
+    """
+    if intent == QueryIntent.TRACE_FEATURE:
+        return match.start() == 0
+    start, end = match.span(1)
+    quoted = query[max(0, start - 1) : end + 1]
+    return bool(_IDENTIFIER.search(quoted)) or not query[match.end() :].strip(" ?!.")
+
+
 def _pattern_match(query: str) -> RoutedQuery | None:
     """Try pattern-based classification (fast, no LLM)."""
     query = query.strip()
     
     for pattern, intent, symbol_group in _INTENT_PATTERNS:
         match = pattern.search(query)
-        if match:
+        if match and _is_direct_question(query, match, intent):
             symbol = match.group(symbol_group) if symbol_group else None
             # Clean up symbol (remove quotes, backticks)
             if symbol:

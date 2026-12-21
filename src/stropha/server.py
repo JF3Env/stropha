@@ -1563,7 +1563,7 @@ def smart_search_tool(
         top_k,
         use_llm_router,
         app,
-        to_result=_to_result,
+        to_result=_to_slim_result,
         smart_search_fn=smart_search,
         graph_loaded_fn=graph_loaded,
         repo_id=repo_id,

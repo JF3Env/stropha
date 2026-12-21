@@ -15,11 +15,12 @@ Usage:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from ..logging import get_logger
 from ..models import SearchHit
+from .graph import parse_location_to_line
 from .query_router import QueryIntent, RoutedQuery, is_graph_intent, route_query
 
 if TYPE_CHECKING:
@@ -134,101 +135,87 @@ def smart_search(
             reason=f"graph not loaded, fallback from {routed.intent.value}",
         )
     
-    # Dispatch to appropriate tool
+    hits: list[SearchHit] = []
+    result: dict[str, Any] | None = None
     if routed.intent == QueryIntent.FIND_CALLERS and routed.symbol:
         result = graph.find_callers(storage, routed.symbol, limit=top_k, repo_id=repo_id)
-        hits = _graph_nodes_to_hits(result.get("callers", []), storage)
-        return SmartSearchResult(
-            hits=hits,
-            routed=routed,
-            tool_used="find_callers",
-            graph_result=result,
-        )
-    
+        hits = _graph_nodes_to_hits([*result.get("callers", []), *_text_nodes(result)][:top_k])
     elif routed.intent == QueryIntent.FIND_TESTS and routed.symbol:
         result = graph.find_tests_for(storage, routed.symbol, limit=top_k, repo_id=repo_id)
-        hits = _graph_nodes_to_hits(result.get("tests", []), storage)
-        return SmartSearchResult(
-            hits=hits,
-            routed=routed,
-            tool_used="find_tests_for",
-            graph_result=result,
-        )
-    
+        hits = _graph_nodes_to_hits([*result.get("tests", []), *_text_nodes(result)][:top_k])
     elif routed.intent == QueryIntent.FIND_RELATED and routed.symbol:
         result = graph.find_related(storage, routed.symbol, limit=top_k, repo_id=repo_id)
-        hits = _graph_nodes_to_hits(result.get("related", []), storage)
-        return SmartSearchResult(
-            hits=hits,
-            routed=routed,
-            tool_used="find_related",
-            graph_result=result,
-        )
-    
+        hits = _graph_nodes_to_hits(result.get("related", []))
     elif routed.intent == QueryIntent.TRACE_FEATURE:
         # trace_feature uses the full query, not just symbol
         feature = routed.symbol or routed.original_query
         result = graph.trace_feature(storage, feature, max_paths=top_k, repo_id=repo_id)
-        path_nodes = [
-            node
-            for path in result.get("paths", [])
-            for node in path.get("chain", [])
-        ]
-        nodes = path_nodes or result.get("nodes", [])
-        seen: set[str] = set()
-        unique_nodes = []
-        for node in nodes:
+        path_nodes = [node for path in result.get("paths", []) for node in path.get("chain", [])]
+        unique: dict[str, dict[str, Any]] = {}
+        for node in path_nodes or result.get("nodes", []):
             node_id = node.get("node_id") or node.get("symbol")
-            if node_id and node_id not in seen:
-                seen.add(node_id)
-                unique_nodes.append(node)
-        hits = _graph_nodes_to_hits(unique_nodes[:top_k], storage)
-        return SmartSearchResult(
-            hits=hits,
-            routed=routed,
-            tool_used="trace_feature",
-            graph_result=result,
-        )
-    
+            if node_id:
+                unique.setdefault(node_id, node)
+        hits = _graph_nodes_to_hits(list(unique.values())[:top_k])
     elif routed.intent == QueryIntent.GET_SYMBOL and routed.symbol:
-        # Direct symbol lookup
-        if repo_id is None:
-            hits = storage.lookup_by_symbol(routed.symbol, limit=top_k)
-        else:
-            hits = storage.lookup_by_symbol(
-                routed.symbol, limit=top_k, repo_id=repo_id
-            )
+        scope: dict[str, Any] = {} if repo_id is None else {"repo_id": repo_id}
+        hits = storage.lookup_by_symbol(routed.symbol, limit=top_k, **scope)
+    if hits:
         return SmartSearchResult(
-            hits=hits,
-            routed=routed,
-            tool_used="get_symbol",
+            hits=hits, routed=routed, tool_used=routed.intent.value, graph_result=result
         )
-    
+    if routed.intent != QueryIntent.SEARCH_CODE:
+        # An empty route is often a misread question, so search instead and say so.
+        routed = replace(
+            routed,
+            confidence=routed.confidence * 0.5,
+            reason=f"{routed.intent.value} found nothing for {routed.symbol!r}; "
+            "these are plain search results",
+        )
+
     # Default: hybrid search
     engine = search_engine or SearchEngine(storage, embedder)
-    if repo_id is None:
-        hits = engine.search(query, top_k=top_k)
-    else:
-        hits = engine.search(query, top_k=top_k, repo_id=repo_id)
+    scope = {} if repo_id is None else {"repo_id": repo_id}
     return SmartSearchResult(
-        hits=hits,
+        hits=engine.search(query, top_k=top_k, **scope),
         routed=routed,
         tool_used="search_code",
+        graph_result=result,
     )
 
 
-def _graph_nodes_to_hits(
-    nodes: list[dict[str, Any]],
-    storage: Storage,
-) -> list[SearchHit]:
+def _node_line(node: dict[str, Any]) -> int | None:
+    return parse_location_to_line(node.get("source_location"))
+
+
+def _text_nodes(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Calls the graph missed, in the shape of graph nodes."""
+    return [
+        {
+            "node_id": f"{site['path']}:{site['line']}",
+            "symbol": site["in_symbol"],
+            "source_file": site["path"],
+            "source_location": f"L{site['line']}",
+            "chunk_snippet": site["text"],
+        }
+        for site in result.get("text_call_sites") or []
+    ]
+
+
+def _graph_nodes_to_hits(nodes: list[dict[str, Any]]) -> list[SearchHit]:
     """Convert graph node dicts to SearchHit objects."""
     hits = []
     for i, node in enumerate(nodes):
         # Try to find chunk from node info
-        rel_path = node.get("chunk_rel_path") or node.get("source_file")
-        start_line = node.get("chunk_start_line") or _parse_line(node.get("source_location"))
-        end_line = node.get("chunk_end_line") or start_line
-        snippet = node.get("chunk_snippet") or node.get("label", "")
+        chunk = node.get("chunk") or {}
+        rel_path = node.get("chunk_rel_path") or chunk.get("rel_path") or node.get("source_file")
+        start_line = (
+            node.get("chunk_start_line")
+            or chunk.get("start_line")
+            or _node_line(node)
+        )
+        end_line = node.get("chunk_end_line") or chunk.get("end_line") or start_line
+        snippet = node.get("chunk_snippet") or chunk.get("snippet") or node.get("label", "")
         
         if not rel_path:
             continue
@@ -240,7 +227,7 @@ def _graph_nodes_to_hits(
             end_line=end_line or 1,
             language=_guess_language(rel_path),
             kind=node.get("kind", "symbol"),
-            symbol=node.get("symbol") or node.get("node_id", "").split(":")[-1],
+            symbol=node.get("symbol") or node.get("label") or node.get("node_id", "").split(":")[-1],
             # SearchHit only carries the truncated ``snippet`` (Pydantic
             # model has no separate ``content`` field). Truncate from the
             # full graph-node label / chunk snippet here.
@@ -252,18 +239,6 @@ def _graph_nodes_to_hits(
         hits.append(hit)
     
     return hits
-
-
-def _parse_line(location: str | None) -> int | None:
-    """Parse line number from source_location like 'file.py:42'."""
-    if not location:
-        return None
-    if ":" in location:
-        try:
-            return int(location.split(":")[-1])
-        except ValueError:
-            pass
-    return None
 
 
 def _guess_language(path: str) -> str:

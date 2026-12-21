@@ -66,6 +66,10 @@ def slim_graph(payload: dict[str, Any]) -> dict[str, Any]:
         if isinstance(nodes, list):
             labels.update({n["node_id"]: n["label"] for n in nodes if "node_id" in n})
             slim[key] = [_slim_node(n, show_repo=len(repos) > 1) for n in nodes]
+    if "members" in slim:  # the group is already named at the top
+        slim["members"] = [
+            {k: v for k, v in n.items() if k != "community"} for n in slim["members"]
+        ]
     if payload.get("resolved_node") and payload.get("symbol"):
         labels[payload["resolved_node"]] = payload["symbol"]
     if isinstance(payload.get("edges"), list):
