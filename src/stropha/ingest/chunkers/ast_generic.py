@@ -60,6 +60,25 @@ _NOISE_LINE = re.compile(
 _LONG_IMPORT = re.compile(r"^(?:import|from|export|use)\b[^;=(){}\n]*[{(][^{}()]*[})]", re.M)
 _FUNCTION_KINDS = ("function", "method")
 
+# What stands before an anonymous function that gives it a name:
+# "export const name: Type = memo(", "obj.name = ", "private name = ", "name: ".
+_NAMED_BY = re.compile(
+    r"""(?:^|\n)[ \t]*
+    (?:
+        (?:export\s+(?:default\s+)?)?(?:(?:const|let|var)\s+)?
+        (?:(?:public|private|protected|static|readonly|override)\s+)*
+        (?P<assigned>[\w$\#]+(?:\.[\w$]+)*)\s*
+        (?::(?:\{[^{}]*\}|[^;={}]|=>)*)?
+        =\s*
+        (?:(?:React\.)?\w+(?:<[^()]*>)?\(\s*)*
+      | ["']?(?P<key>[\w$-]+)["']?\s*:\s*
+    )$""",
+    re.X,
+)
+# Longest prefix to look at; a type annotation can take several lines.
+_NAMED_BY_CHARS = 600
+_RECEIVER = re.compile(r"^(?:(?:this|self|exports|module|window|\$scope|vm)\.)+|\bprototype\.")
+
 # Leftover code has no natural unit, so keep it near the size of a long function.
 MAX_LEFTOVER_CHARS = 3_000
 
@@ -91,6 +110,25 @@ def _slice_ast_span(content: str, span: Any) -> str:
         end = line_end
 
     return raw[start:end].decode("utf-8")
+
+
+def _naming_prefix(content: str, span: Any) -> tuple[str | None, str]:
+    """Return the name an anonymous function is bound to and the code before it.
+
+    Without a name, the code is the rest of the line, such as the title in
+    ``test("rejects empty names", () => {``.
+    """
+    before = content.encode("utf-8")[: max(0, int(span.start_byte))].decode("utf-8")
+    window = before[-_NAMED_BY_CHARS:]
+    # The last statement that could hold the binding is the one that ends here.
+    for start in reversed([m.start() for m in re.finditer(r"^", window, re.M)][-12:]):
+        match = _NAMED_BY.fullmatch(window[start:])
+        if match is not None and (start > 0 or len(before) <= _NAMED_BY_CHARS):
+            name = _RECEIVER.sub("", match["assigned"] or match["key"])
+            return name, window[start:]
+    line = before[before.rfind("\n") + 1 :].lstrip()
+    # In "a.filter((x) => …).map((x) => …)" only the first one takes the line.
+    return None, "" if "=>" in line else line
 
 
 class AstGenericChunker:
@@ -317,6 +355,11 @@ class AstGenericChunker:
 
         if kind in _LEAF_KINDS:
             body = _slice_ast_span(content, span).rstrip("\n") + "\n"
+            if not name:
+                name, prefix = _naming_prefix(content, span)
+                qualified = _qualified_name(parent_stack, name)
+                body = prefix + body.lstrip()
+                start -= prefix.count("\n")
             if len(body.strip()) < MIN_CHARS_PER_CHUNK:
                 return
             chunk_kind = "method" if kind in {"Method", "Constructor", "Getter", "Setter"} else "function"

@@ -6,6 +6,7 @@ import itertools
 from pathlib import Path
 
 from stropha.ingest.chunker import Chunker
+from stropha.ingest.chunkers.ast_generic import AstGenericChunker
 from stropha.ingest.chunkers.base import MAX_CHARS_PER_CHUNK
 from stropha.ingest.chunkers.fallback import FallbackChunker
 from stropha.models import Chunk, SourceFile
@@ -192,3 +193,36 @@ def test_code_inside_anonymous_callbacks_is_indexed_in_small_pieces(tmp_path: Pa
     assert max(len(c.content) for c in code) <= 3_000
     text = "".join(c.content for c in code)
     assert all(f"save(order{i})" in text for i in range(200))
+
+
+def test_anonymous_functions_take_the_name_they_are_bound_to(tmp_path: Path) -> None:
+    code = """import a from "a";
+
+export const useBot = (id: number) => {
+  return id + 1000000;
+};
+
+export const Card: React.FC<{
+  title: string;
+  onClick: () => void;
+}> = ({ title }) => {
+  return title + "card content";
+};
+
+class Box {
+  private onOpen = async (x: number) => { return x + 1000000; };
+}
+
+test("rejects empty names", () => { expect(save("")).toBe(false); });
+"""
+    chunks = [
+        c for c in AstGenericChunker("typescript").chunk(_make_file(tmp_path, "a.ts", code, "typescript"), code)
+        if c.kind == "function"
+    ]
+    lines = code.splitlines()
+    assert [(c.symbol, c.start_line) for c in chunks] == [
+        ("useBot", 3), ("Card", 7), ("Box.onOpen", 15), (None, 18),
+    ]
+    for chunk in chunks:
+        assert chunk.content.splitlines()[0].strip() in lines[chunk.start_line - 1]
+        assert chunk.content.strip().startswith(("export const", "private", "test("))
