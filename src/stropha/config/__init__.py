@@ -152,10 +152,6 @@ _ENV_REGISTRY: tuple[_EnvVar, ...] = (
 )
 
 
-def _registry_names() -> tuple[str, ...]:
-    return tuple(v.name for v in _ENV_REGISTRY)
-
-
 # ---------------------------------------------------------------------------
 # Coercion helpers
 # ---------------------------------------------------------------------------

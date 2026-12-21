@@ -265,27 +265,3 @@ class SearchEngine:
         # retrieval_features in ~/.stropha/config.yaml.
         from .recursive import merge_hits
         return merge_hits(fused, self._storage)
-
-    def search_dense_only(
-        self,
-        query: str,
-        top_k: int = 10,
-        *,
-        repo_id: int | None = None,
-    ) -> list[SearchHit]:
-        """Escape hatch for debugging or A/B comparison."""
-        query_vec = self._embedder.embed_query(query)
-        if repo_id is None:
-            return self._storage.search_dense(query_vec, k=top_k)
-        return self._storage.search_dense(query_vec, k=top_k, repo_id=repo_id)
-
-    def search_sparse_only(
-        self,
-        query: str,
-        top_k: int = 10,
-        *,
-        repo_id: int | None = None,
-    ) -> list[SearchHit]:
-        if repo_id is None:
-            return self._storage.search_bm25(query, k=top_k)
-        return self._storage.search_bm25(query, k=top_k, repo_id=repo_id)

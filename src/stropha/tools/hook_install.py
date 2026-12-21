@@ -189,29 +189,6 @@ def _log_path() -> Path:
     return Path(os.environ.get("STROPHA_HOOK_LOG", str(Path.home() / ".cache" / "stropha-hook.log")))
 
 
-def _detect_uv_path() -> str:
-    """Best-effort path to the user's ``uv`` binary (hooks have stripped PATH)."""
-    candidates = [
-        os.environ.get("STROPHA_HOOK_UV"),
-        Path.home() / ".local" / "bin" / "uv",
-        Path("/opt/homebrew/bin/uv"),
-        Path("/usr/local/bin/uv"),
-    ]
-    for c in candidates:
-        if c and Path(str(c)).is_file():
-            return str(c)
-    # Fallback: use whatever PATH gives us at install time.
-    try:
-        result = subprocess.run(
-            ["which", "uv"], capture_output=True, text=True, check=False, timeout=2,
-        )
-        if result.returncode == 0:
-            return result.stdout.strip()
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-        pass
-    return "uv"  # let runtime resolution discover via STROPHA_HOOK_UV override
-
-
 # --------------------------------------------------------------------- script template
 
 

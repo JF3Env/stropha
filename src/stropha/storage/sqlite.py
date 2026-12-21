@@ -2452,18 +2452,6 @@ class Storage:
             scratchpad=scratchpad,
         )
 
-    def get_latest_session(self) -> SessionRecord | None:
-        """Return the most-recently-updated session row, or ``None``
-        when the table is empty.
-        """
-        row = self._conn.execute(
-            """SELECT session_id FROM sessions
-               ORDER BY updated_at DESC LIMIT 1"""
-        ).fetchone()
-        if row is None:
-            return None
-        return self.get_session(row["session_id"])
-
     def upsert_session(
         self,
         session_id: str,
@@ -3152,15 +3140,6 @@ class Storage:
             params,
         ).fetchall()
         return [dict(row) for row in rows]
-
-    def get_chunk(self, chunk_id: str) -> dict[str, Any] | None:
-        row = self._conn.execute(
-            """SELECT chunk_id, rel_path, language, kind, symbol, parent_chunk_id,
-                      start_line, end_line, content, embedding_model
-               FROM chunks WHERE chunk_id = ?""",
-            (chunk_id,),
-        ).fetchone()
-        return dict(row) if row else None
 
     # ----- meta key/value (used by incremental reindex) -----
 

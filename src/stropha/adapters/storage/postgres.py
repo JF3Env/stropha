@@ -2748,21 +2748,6 @@ class PostgresStorage:
             "repo": {r["repo"]: int(r["n"]) for r in repo},
         }
 
-    @_scoped_read
-    def get_chunk(self, chunk_id: str) -> dict[str, Any] | None:
-        row = self._raw.execute(
-            "SELECT chunk_id, rel_path, language, kind, symbol, parent_chunk_id, "
-            "start_line, end_line, content, embedding_model FROM chunks WHERE chunk_id = %s;",
-            (chunk_id,),
-        ).fetchone()
-        return dict(row) if row else None
-
-    def delete_by_paths(self, rel_paths: list[str]) -> int:
-        if not rel_paths:
-            return 0
-        cur = self._raw.execute("DELETE FROM chunks WHERE rel_path = ANY(%s);", (list(rel_paths),))
-        return int(cur.rowcount or 0)
-
     # ----- sessions (server lifespan + working_set) -----------------------
 
     def _session_from_row(self, row: dict[str, Any]) -> SessionRecord:
@@ -2796,13 +2781,6 @@ class PostgresStorage:
             (session_id,),
         ).fetchone()
         return self._session_from_row(row) if row else None
-
-    @_scoped_read
-    def get_latest_session(self) -> SessionRecord | None:
-        row = self._raw.execute(
-            "SELECT session_id FROM sessions ORDER BY updated_at DESC LIMIT 1;"
-        ).fetchone()
-        return self.get_session(row["session_id"]) if row else None
 
     @_scoped_read
     def list_sessions(
