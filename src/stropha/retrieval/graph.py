@@ -158,46 +158,133 @@ def _parse_location_to_line(loc: str | None) -> int | None:
         return None
 
 
+def _like(text: str) -> str:
+    """Escape LIKE wildcards; ``_`` is part of most identifiers."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def resolve_symbol_to_node(
     storage: Storage, symbol: str, *, repo_id: int | None = None,
 ) -> str | None:
-    """Find the most likely ``node_id`` for a fully-qualified symbol.
+    """Find the most likely ``node_id`` for a symbol.
 
-    Strategy (cheapest → most permissive):
-      1. exact label match
-      2. label ends with ``.symbol`` (handles ``foo.bar.Baz`` → ``Baz``)
-      3. label LIKE ``%symbol%``
-    Tie-breaker: longest label (most specific).
+    graphify labels functions ``name()``, methods ``.name()``, and classes
+    ``Name``, but data files can hold nodes with the bare name of a function. Order:
+      1. nodes named exactly ``symbol``: callables first, then the most called
+      2. label ends with ``.symbol``
+      3. label contains ``symbol``
+    ``Class.method`` prefers the method whose node id names the class.
     """
     if not symbol:
         return None
     cur = storage._conn.cursor()
     repo_clause = " AND repo_id = ?" if repo_id is not None else ""
     repo_args: tuple[int, ...] = (repo_id,) if repo_id is not None else ()
-    # 1: exact
-    row = cur.execute(
-        f"SELECT node_id FROM graph_nodes WHERE label = ?{repo_clause} LIMIT 1",
-        (symbol, *repo_args),
-    ).fetchone()
-    if row:
-        return row["node_id"]
-    # 2: dotted suffix (Class.method or module.Class)
-    row = cur.execute(
-        f"SELECT node_id FROM graph_nodes WHERE label LIKE ?{repo_clause} "
-        "ORDER BY LENGTH(label) DESC LIMIT 1",
-        (f"%.{symbol}", *repo_args),
-    ).fetchone()
-    if row:
-        return row["node_id"]
-    # 3: substring fallback
-    row = cur.execute(
-        f"SELECT node_id FROM graph_nodes WHERE label LIKE ?{repo_clause} "
-        "ORDER BY LENGTH(label) ASC LIMIT 1",
-        (f"%{symbol}%", *repo_args),
-    ).fetchone()
-    if row:
-        return row["node_id"]
+    wanted = symbol.strip().removesuffix("()")
+    owner, _, name = wanted.rpartition(".")
+    labels = [wanted, f"{wanted}()"]
+    if name:
+        labels += [f"{name}()", f".{name}()"]
+    placeholders = ",".join("?" * len(labels))
+    rows = cur.execute(
+        f"SELECT node_id, label FROM graph_nodes WHERE label IN ({placeholders}){repo_clause}",
+        (*labels, *repo_args),
+    ).fetchall()
+    if owner:
+        # graphify ids are lower-case paths: ``..._postgresstorage_ensure_connected``.
+        tail = re.sub(r"\W+", "_", f"{owner.rpartition('.')[2]}_{name}").lower().strip("_")
+        owned = [r for r in rows if r["node_id"].lower().endswith(tail)]
+        rows = owned or [r for r in rows if r["label"] in labels[:2]]
+    if rows:
+        if len(rows) == 1:
+            return rows[0]["node_id"]
+        ids = [r["node_id"] for r in rows][:200]
+        id_marks = ",".join("?" * len(ids))
+        called = {
+            r["target"]: int(r["n"])
+            for r in cur.execute(
+                f"SELECT target, COUNT(*) AS n FROM graph_edges WHERE target IN ({id_marks}) "
+                f"AND relation = 'calls'{repo_clause} GROUP BY target",
+                (*ids, *repo_args),
+            ).fetchall()
+        }
+        best = min(
+            rows,
+            key=lambda r: (
+                not r["label"].endswith("()"), -called.get(r["node_id"], 0), r["node_id"]
+            ),
+        )
+        return best["node_id"]
+    for pattern, order in ((f"%.{_like(wanted)}", "DESC"), (f"%{_like(wanted)}%", "ASC")):
+        row = cur.execute(
+            f"SELECT node_id FROM graph_nodes WHERE label LIKE ? ESCAPE '\\'{repo_clause} "
+            f"ORDER BY LENGTH(label) {order} LIMIT 1",
+            (pattern, *repo_args),
+        ).fetchone()
+        if row:
+            return row["node_id"]
     return None
+
+
+_NOT_CODE = ("markdown", "json", "yaml", "toml", "text", "xml", "html", "css", "properties")
+_DEFINITION = re.compile(r"\b(def|func|fun|fn|function|sub|class)\s+$")
+
+
+def _path_matches(path: str, patterns: tuple[str, ...]) -> bool:
+    # The leading slash lets "/tests/" match a top-level "tests/" folder.
+    return not patterns or any(p.lower() in f"/{path.lower()}" for p in patterns)
+
+
+def _text_call_sites(
+    storage: Storage,
+    symbol: str,
+    *,
+    known_paths: set[str],
+    limit: int,
+    repo_id: int | None,
+    path_patterns: tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
+    """Indexed lines that contain ``name(`` in files the graph did not report.
+
+    The graph misses calls through objects (``storage.commit()``), so an empty
+    answer would wrongly tell the agent that nothing calls the symbol.
+    """
+    name = symbol.strip().removesuffix("()").rpartition(".")[2]
+    if not re.fullmatch(r"\w{3,}", name):
+        return []
+    repo_clause = " AND repo_id = ?" if repo_id is not None else ""
+    repo_args: tuple[int, ...] = (repo_id,) if repo_id is not None else ()
+    rows = storage._conn.execute(
+        "SELECT rel_path, symbol, start_line, end_line, content FROM chunks "
+        f"WHERE content LIKE ? ESCAPE '\\'{repo_clause} "
+        f"AND language NOT IN ({','.join('?' * len(_NOT_CODE))}) "
+        "ORDER BY rel_path, end_line - start_line LIMIT 2000",
+        (f"%{_like(name)}(%", *repo_args, *_NOT_CODE),
+    ).fetchall()
+    call = re.compile(rf"(?<!\w){re.escape(name)}\(")
+    sites: list[dict[str, Any]] = []
+    reported = set(known_paths)
+    for row in rows:
+        path = row["rel_path"]
+        if path in reported or not _path_matches(path, path_patterns):
+            continue
+        for offset, line in enumerate(row["content"].splitlines()):
+            match = call.search(line)
+            if match is None or _DEFINITION.search(line[: match.start()]):
+                continue
+            reported.add(path)
+            sites.append(
+                {
+                    "path": path,
+                    "line": int(row["start_line"]) + offset,
+                    "in_symbol": row["symbol"],
+                    "text": line.strip()[:160],
+                }
+            )
+            break
+        if len(sites) >= limit:
+            break
+    return sites
 
 
 def _hydrate_node(storage: Storage, row: sqlite3.Row) -> GraphNode:
@@ -299,7 +386,15 @@ def find_callers(
 
     target_id = resolve_symbol_to_node(storage, symbol, repo_id=repo_id)
     if target_id is None:
-        return {"symbol": symbol, "resolved_node": None, "callers": [], "edges": []}
+        return {
+            "symbol": symbol,
+            "resolved_node": None,
+            "callers": [],
+            "edges": [],
+            "text_call_sites": _text_call_sites(
+                storage, symbol, known_paths=set(), limit=limit, repo_id=repo_id
+            ),
+        }
 
     visited: set[str] = {target_id}
     frontier: list[str] = [target_id]
@@ -352,6 +447,14 @@ def find_callers(
         "depth": depth,
         "callers": callers,
         "edges": [e.as_dict() for e in edges],
+        # Matched by name only: another symbol with the same name can appear here.
+        "text_call_sites": _text_call_sites(
+            storage,
+            symbol,
+            known_paths={c["source_file"] for c in callers if c["source_file"]},
+            limit=limit,
+            repo_id=repo_id,
+        ),
         "provenance": "graphify-out/graph.json (confidence={})".format(",".join(confidence)),
     }
 
@@ -578,7 +681,19 @@ def find_tests_for(
     limit = max(1, min(limit, 100))
     target_id = resolve_symbol_to_node(storage, symbol, repo_id=repo_id)
     if target_id is None:
-        return {"symbol": symbol, "resolved_node": None, "tests": []}
+        return {
+            "symbol": symbol,
+            "resolved_node": None,
+            "tests": [],
+            "text_call_sites": _text_call_sites(
+                storage,
+                symbol,
+                known_paths=set(),
+                limit=limit,
+                repo_id=repo_id,
+                path_patterns=test_path_patterns,
+            ),
+        }
 
     conf_placeholders = ",".join("?" * len(confidence))
     # We accept any edge type that signals "this node touches the target".
@@ -602,10 +717,8 @@ def find_tests_for(
 
     tests: list[dict[str, Any]] = []
     seen: set[str] = set()
-    pat_lower = tuple(p.lower() for p in test_path_patterns)
     for r in rows:
-        sf = (r["source_file"] or "").lower()
-        if not any(p in sf for p in pat_lower):
+        if not _path_matches(r["source_file"] or "", test_path_patterns):
             continue
         if r["node_id"] in seen:
             continue
@@ -624,6 +737,14 @@ def find_tests_for(
         "symbol": symbol,
         "resolved_node": target_id,
         "tests": tests,
+        "text_call_sites": _text_call_sites(
+            storage,
+            symbol,
+            known_paths={t["source_file"] for t in tests if t["source_file"]},
+            limit=limit,
+            repo_id=repo_id,
+            path_patterns=test_path_patterns,
+        ),
         "test_path_patterns": list(test_path_patterns),
         "provenance": "graphify-out/graph.json (calls/references/implements/tests edges)",
     }

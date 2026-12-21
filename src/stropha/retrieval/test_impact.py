@@ -95,9 +95,14 @@ def _safe_fetch(
         )
         return []
     out = payload.get(key)
-    if not isinstance(out, list):
-        return []
-    return [dict(item) for item in out if isinstance(item, dict)]
+    items = [dict(item) for item in out if isinstance(item, dict)] if isinstance(out, list) else []
+    if key == "tests":
+        # Test files the graph missed: skipping one is worse than an extra run.
+        items += [
+            {"source_file": site["path"], "symbol": site.get("in_symbol") or ""}
+            for site in payload.get("text_call_sites") or []
+        ]
+    return items
 
 
 def analyse_test_impact(

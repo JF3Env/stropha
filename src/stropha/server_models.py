@@ -69,6 +69,7 @@ class FindCallersResponse(TypedDict):
     depth: NotRequired[int | None]
     callers: NotRequired[list[dict[str, Any]] | None]
     edges: NotRequired[list[dict[str, Any]] | None]
+    text_call_sites: NotRequired[list[dict[str, Any]] | None]
     provenance: NotRequired[str | None]
     graph_loaded: NotRequired[bool | None]
     message: NotRequired[str | None]
@@ -109,6 +110,7 @@ class FindTestsResponse(TypedDict):
     symbol: str
     resolved_node: NotRequired[str | None]
     tests: NotRequired[list[dict[str, Any]] | None]
+    text_call_sites: NotRequired[list[dict[str, Any]] | None]
     test_path_patterns: NotRequired[list[str] | None]
     provenance: NotRequired[str | None]
     graph_loaded: NotRequired[bool | None]

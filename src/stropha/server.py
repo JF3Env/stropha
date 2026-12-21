@@ -2259,7 +2259,8 @@ def co_occurrence(
     description=(
         "PREFER THIS for 'who calls X?' or 'what uses X?' queries. "
         "Graph traversal is more precise than text search for call relationships. "
-        "Returns callers with file paths and line numbers. "
+        "Returns callers with file paths and line numbers, plus text_call_sites: calls "
+        "matched by name in files the graph missed, such as obj.method(). "
         "Defaults to the current repository; include_other_repos=True broadens traversal. "
         "Requires graphify graph (returns {graph_loaded: false} if missing)."
     ),
@@ -2416,7 +2417,8 @@ def find_rationale(
     title="Find tests covering a symbol",
     description=(
         "PREFER THIS for 'what tests cover X?' or 'find tests for X'. "
-        "Finds test files that exercise a symbol via graph + path heuristics. "
+        "Finds test files that exercise a symbol via graph + path heuristics, plus "
+        "text_call_sites: test files that call it by name but are missing from the graph. "
         "Default patterns: test_*, *_test, *.spec.*, *.test.*, /tests/, /test/. "
         "Pass custom test_path_patterns for non-standard test conventions. "
         "Defaults to the current repository; include_other_repos=True broadens traversal."

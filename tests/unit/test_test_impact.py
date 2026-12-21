@@ -432,3 +432,18 @@ class TestTestImpactMCP:
                 ["Foo"], transitive_depth=-1, ctx=_make_ctx(),
             )
         assert response.graph_loaded is True
+
+
+def test_tests_found_only_in_indexed_text_are_included() -> None:
+    report = analyse_test_impact(
+        ["save"],
+        tests_fn=lambda _symbol: {
+            "tests": [],
+            "text_call_sites": [{"path": "tests/test_store.py", "line": 4, "in_symbol": "test_s"}],
+        },
+        callers_fn=lambda _symbol: {"callers": []},
+    )
+    assert [(t.path, t.symbol, t.via) for t in report.tests] == [
+        ("tests/test_store.py", "test_s", ["direct"])
+    ]
+    assert report.run_command == "pytest tests/test_store.py"

@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Sequence
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
-from ..pipeline.base import StageHealth
+if TYPE_CHECKING:
+    from ..pipeline.base import StageHealth
+
 
 
 @runtime_checkable

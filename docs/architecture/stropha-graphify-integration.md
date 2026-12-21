@@ -561,6 +561,14 @@ def find_callers(storage: Storage, symbol: str, depth: int = 1, limit: int = 20)
     return results
 ```
 
+**Chamadas ausentes do grafo.** O graphify não registra chamadas feitas por objetos
+(`storage.commit()`). Por isso `find_callers` e `find_tests_for` também devolvem
+`text_call_sites`: até uma linha por arquivo do índice que contém `nome(` e que o grafo
+não citou. É casamento por nome, então outro símbolo homônimo pode aparecer. O
+`test_impact_tool` inclui esses testes. Medido em funções Python deste repositório contra
+o AST: recall por arquivo de 0,69 para 0,98 (`find_callers`) e de 0,49 para 0,98
+(`find_tests_for`), com cerca de 0,3 s no maior repositório indexado (51 mil chunks).
+
 ### 5.2 `find_related`
 
 Travessia genérica. Útil quando o agent ainda não sabe a relação exata.

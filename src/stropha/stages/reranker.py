@@ -17,12 +17,14 @@ Available adapters:
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
 from ..models import SearchHit
-from ..pipeline.base import StageHealth
+
+if TYPE_CHECKING:
+    from ..pipeline.base import StageHealth
 
 
 @runtime_checkable

@@ -14,12 +14,14 @@ can resolve them by language.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
 from ..models import Chunk, SourceFile
-from ..pipeline.base import StageHealth
+
+if TYPE_CHECKING:
+    from ..pipeline.base import StageHealth
 
 
 @runtime_checkable

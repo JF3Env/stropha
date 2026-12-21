@@ -22,12 +22,14 @@ stored id, the pipeline re-embeds the chunk transparently — no
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
 from ..models import Chunk
-from ..pipeline.base import StageContext, StageHealth
+
+if TYPE_CHECKING:
+    from ..pipeline.base import StageContext, StageHealth
 
 
 @runtime_checkable
