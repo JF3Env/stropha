@@ -314,6 +314,10 @@ pipeline:
       # threads: 4                    # ONNX Runtime threads; default = CPUs this
                                       # process may use (cgroup quota + affinity),
                                       # not every host core. Not part of adapter_id.
+      # memory_arena: true            # false = ONNX Runtime returns working memory
+                                      # after each batch instead of keeping its peak.
+      # idle_unload_s: 300            # unload the model after N idle seconds; the
+                                      # next embed call reloads it. Default: never.
 
   storage:
     adapter: sqlite-vec

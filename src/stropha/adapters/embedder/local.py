@@ -11,7 +11,10 @@ embed call.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import threading
+import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,6 +23,7 @@ from pydantic import BaseModel, Field
 from ...cpu import available_cpus
 from ...errors import EmbeddingError
 from ...logging import get_logger
+from ...memory import release_free_memory
 from ...pipeline.registry import register_adapter
 from .composed import ComposedEmbedder
 
@@ -62,7 +66,11 @@ CPU_EXECUTION = OnnxExecutionProvider(
 
 
 class FastEmbedEngine:
-    """FastEmbed engine parameterized by one ONNX execution provider."""
+    """FastEmbed engine parameterized by one ONNX execution provider.
+
+    With ``idle_unload_s`` set, the ONNX session is dropped after that many
+    seconds without an embedding call and reloaded by the next one.
+    """
 
     def __init__(
         self,
@@ -70,28 +78,31 @@ class FastEmbedEngine:
         execution: OnnxExecutionProvider,
         *,
         threads: int | None = None,
+        memory_arena: bool = True,
+        idle_unload_s: float | None = None,
     ) -> None:
         self._model_name = model
         self._execution = execution
         # ONNX Runtime defaults to one thread per host core, which inside a
         # container oversubscribes the CPU quota and spends most time throttled.
         self._threads = threads if threads is not None else available_cpus()
+        self._memory_arena = memory_arena
+        self._idle_unload_s = idle_unload_s
+        # Guards the four fields below. Inference itself runs outside the lock.
+        self._lock = threading.Lock()
+        self._model: Any = None
+        self._active = 0
+        self._last_used = time.monotonic()
+        self._timer: threading.Timer | None = None
         try:
-            from fastembed import TextEmbedding  # type: ignore[import-untyped]
+            import fastembed  # type: ignore[import-untyped]  # noqa: F401
         except ImportError as exc:  # pragma: no cover
             raise EmbeddingError(
                 "fastembed package is not installed. Run `uv sync`."
             ) from exc
         execution.ensure_available()
-        try:
-            self._model = TextEmbedding(
-                model_name=model,
-                providers=list(execution.providers),
-                threads=self._threads,
-            )
-        except Exception as exc:
-            raise EmbeddingError(f"fastembed failed to load {model!r}: {exc}") from exc
-        probe = next(iter(self._model.embed(["probe"])))
+        with self._session() as session:
+            probe = next(iter(session.embed(["probe"])))
         self._dim = len(list(probe))
         log.info(
             "fastembed.ready",
@@ -100,6 +111,55 @@ class FastEmbedEngine:
             execution=execution.name,
             threads=self._threads,
         )
+
+    def _load(self) -> Any:
+        from fastembed import TextEmbedding
+
+        try:
+            return TextEmbedding(
+                model_name=self._model_name,
+                providers=list(self._execution.providers),
+                threads=self._threads,
+                enable_cpu_mem_arena=self._memory_arena,
+            )
+        except Exception as exc:
+            raise EmbeddingError(f"fastembed failed to load {self._model_name!r}: {exc}") from exc
+
+    @contextmanager
+    def _session(self) -> Iterator[Any]:
+        """Yield the loaded model and keep it loaded until the block exits."""
+        with self._lock:
+            if self._model is None:
+                self._model = self._load()
+            model = self._model
+            self._active += 1
+        try:
+            yield model
+        finally:
+            with self._lock:
+                self._active -= 1
+                self._last_used = time.monotonic()
+                if self._idle_unload_s is not None and self._timer is None:
+                    self._schedule_unload(self._idle_unload_s)
+
+    def _schedule_unload(self, delay: float) -> None:
+        """Arm the single idle timer. Caller holds the lock."""
+        self._timer = threading.Timer(delay, self._unload_if_idle)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _unload_if_idle(self) -> None:
+        with self._lock:
+            self._timer = None
+            if self._idle_unload_s is None or self._model is None or self._active:
+                return  # an active call re-arms the timer when it finishes
+            remaining = self._last_used + self._idle_unload_s - time.monotonic()
+            if remaining > 0:
+                self._schedule_unload(remaining)
+                return
+            self._model = None
+        release_free_memory()
+        log.info("fastembed.unloaded", model=self._model_name, idle_s=self._idle_unload_s)
 
     @property
     def name(self) -> str:
@@ -121,17 +181,24 @@ class FastEmbedEngine:
             "execution": self._execution.name,
             "provider": self._execution.required_provider,
             "threads": str(self._threads),
+            "loaded": str(self._model is not None).lower(),
         }
 
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         try:
-            return [list(v) for v in self._model.embed(list(texts))]
+            with self._session() as session:
+                return [list(v) for v in session.embed(list(texts))]
+        except EmbeddingError:
+            raise
         except Exception as exc:
             raise EmbeddingError(f"FastEmbed document embedding failed: {exc}") from exc
 
     def embed_query(self, text: str) -> list[float]:
         try:
-            return list(next(iter(self._model.query_embed([text]))))
+            with self._session() as session:
+                return list(next(iter(session.query_embed([text]))))
+        except EmbeddingError:
+            raise
         except Exception as exc:
             raise EmbeddingError(f"FastEmbed query embedding failed: {exc}") from exc
 
@@ -151,6 +218,23 @@ class LocalEmbedderConfig(BaseModel):
             "ONNX Runtime threads. Default: the CPUs this process may use "
             "(cgroup quota and affinity), not every core of the host. "
             "Does not change the embeddings, so it is not part of adapter_id."
+        ),
+    )
+    memory_arena: bool = Field(
+        default=True,
+        description=(
+            "Keep ONNX Runtime's CPU memory arena, which holds on to its peak "
+            "size while the model is loaded. False returns working memory after "
+            "each batch. Not part of adapter_id."
+        ),
+    )
+    idle_unload_s: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Unload the model after this many seconds without an embedding "
+            "call; the next call reloads it. Default: keep it loaded. "
+            "Not part of adapter_id."
         ),
     )
 
@@ -181,5 +265,11 @@ class LocalEmbedder(ComposedEmbedder):
             adapter=adapter,
             config=config,
             batch_size=config.batch_size,
-            engine=FastEmbedEngine(config.model, execution, threads=config.threads),
+            engine=FastEmbedEngine(
+                config.model,
+                execution,
+                threads=config.threads,
+                memory_arena=config.memory_arena,
+                idle_unload_s=config.idle_unload_s,
+            ),
         )
