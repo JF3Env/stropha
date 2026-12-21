@@ -726,3 +726,43 @@ def test_callers_and_tests_missing_from_the_graph_come_from_indexed_text(
 
     tests = find_tests_for(storage, "reconnect")
     assert [s["path"] for s in tests["text_call_sites"]] == ["tests/check.py"]
+
+
+@pytest.mark.parametrize(
+    ("line", "declares"),
+    [
+        ("public static Map<String, List<A>> save(int a) {", True),
+        ("  Foo save();", True),
+        ("  save(a, b) {", True),
+        ("  async save(a): Promise<void> {", True),
+        ("export async function save(a) {", True),
+        ("func (s *Store) save(", True),
+        ("pub fn save(a: i32)", True),
+        ("  save(a, function() {", False),
+        ("  save(a);", False),
+        ("return new save(1)", False),
+        ("for a in save(b):", False),
+        ("List<A> a = save(b)", False),
+        ("if save(a) {", False),
+        ("  this.save(a) {", False),
+    ],
+)
+def test_declarations_are_not_calls(line: str, declares: bool) -> None:
+    from stropha.retrieval.graph import _declares
+
+    assert _declares(line, line.index("save(")) is declares
+
+
+def test_text_calls_cover_type_arguments_and_stay_in_the_language(
+    tmp_path: Path, storage: Storage
+) -> None:
+    _seed_graph(
+        storage, tmp_path / "graphify-out" / "graph.json",
+        nodes=[{"id": "a", "label": "Cache", "file_type": "code", "source_file": "src/Cache.java"}],
+        edges=[],
+    )
+    _file_chunk(storage, "src/A.java", "a", "Cache<K> c = new Cache<K, V>(3);", "java")
+    _file_chunk(storage, "src/b.kt", "b", "val c = Cache(3)", "kotlin")
+    _file_chunk(storage, "tools/c.py", "c", "Cache(3)", "python")
+    sites = find_callers(storage, "Cache")["text_call_sites"]
+    assert [s["path"] for s in sites] == ["src/A.java", "src/b.kt"]
