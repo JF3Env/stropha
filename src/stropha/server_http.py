@@ -26,6 +26,7 @@ from .config.models import MCP_PROFILES, McpProfile
 from .errors import ConfigError
 from .server_payload import compact_output
 from .server_tool_manifest import (
+    ALWAYS_LOADED_TOOLS,
     MCP_TOOL_MANIFEST,
     ToolManifestEntry,
     profile_allows_tool,
@@ -289,6 +290,9 @@ class RestartTolerantFastMCP(FastMCP[Any]):
 
     async def list_tools(self) -> list[MCPTool]:
         tools = await super().list_tools()
+        for tool in tools:
+            if tool.name in ALWAYS_LOADED_TOOLS:
+                tool.meta = {**(tool.meta or {}), "anthropic/alwaysLoad": True}
         if not self._tool_manifest:
             return tools
         by_name = {tool.name: tool for tool in tools}

@@ -290,3 +290,18 @@ def test_main_selects_configured_profile_before_server_start() -> None:
     finally:
         mcp.settings.host = original_host
         mcp.settings.port = original_port
+
+
+def test_entry_point_tools_stay_visible_in_claude_code() -> None:
+    import anyio
+
+    from stropha.server import mcp
+    from stropha.server_tool_manifest import ALWAYS_LOADED_TOOLS, tool_names_for_profile
+
+    marked = {
+        tool.name
+        for tool in anyio.run(mcp.list_tools)
+        if (tool.meta or {}).get("anthropic/alwaysLoad") is True
+    }
+    assert marked == ALWAYS_LOADED_TOOLS
+    assert set(tool_names_for_profile("core")) >= ALWAYS_LOADED_TOOLS
