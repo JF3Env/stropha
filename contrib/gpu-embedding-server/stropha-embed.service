@@ -1,0 +1,19 @@
+[Unit]
+Description=stropha embedding server (GPU)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/embed-server
+Environment=LD_LIBRARY_PATH=/home/ubuntu/embed-server/cuda-libs
+ExecStart=/home/ubuntu/embed-server/.venv/bin/python server.py \
+    --onnx model.onnx --tokenizer tokenizer.json \
+    --model-name jinaai/jina-embeddings-v2-base-code-fp32 --host 0.0.0.0
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

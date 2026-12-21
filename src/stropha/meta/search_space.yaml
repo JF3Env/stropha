@@ -153,6 +153,7 @@ excluded_adapters:
     amd: requires hardware-specific evaluation
     intel-npu: requires hardware-specific evaluation
     nvidia: requires hardware-specific evaluation
+    remote: requires an external embedding server
   storage:
     postgres: isolated Meta-Harness evaluation uses sqlite-vec
   language-chunker:
