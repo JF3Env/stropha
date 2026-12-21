@@ -911,6 +911,12 @@ Padrão para `search_code`:
 }
 ```
 
+`search_code` e `get_symbol` devolvem a forma enxuta: sem `source`, `streams` e
+campos nulos, e com `repo` reduzido a `normalized_key` e `local_path`
+(`server_payload.py`). Isso corta cerca de metade dos tokens com o mesmo acerto.
+`expand_chunk` devolve a proveniência completa descrita acima. Falha de busca vira
+erro da ferramenta, nunca lista vazia.
+
 Resultados lidos apenas do índice carregam a versão completa do arquivo, mas
 deixam `source_slice_sha256` nulo porque o hash do conteúdo transformado do
 chunk não prova os bytes literais da faixa. Ferramentas que relêem o working

@@ -24,6 +24,7 @@ from starlette.applications import Starlette
 
 from .config.models import MCP_PROFILES, McpProfile
 from .errors import ConfigError
+from .server_payload import compact_output
 from .server_tool_manifest import (
     MCP_TOOL_MANIFEST,
     ToolManifestEntry,
@@ -303,7 +304,9 @@ class RestartTolerantFastMCP(FastMCP[Any]):
                 f"Tool {name!r} is not available in MCP profile {self._tool_profile!r}"
             )
         await self._bind_workspace()
-        return await super().call_tool(name, arguments)
+        output = await super().call_tool(name, arguments)
+        tool = self._tool_manager.get_tool(name)
+        return compact_output(output, tool.output_schema if tool else None)
 
     async def _bind_workspace(self) -> None:
         from .server_runtime import AppContext

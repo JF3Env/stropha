@@ -191,6 +191,7 @@ from .server_observation_tools import (
     observe_agent_state_impl,
     record_runtime_artifact_impl,
 )
+from .server_payload import slim_hit
 from .server_runtime import (
     AppContext,
     chunk_belongs_to_repo,
@@ -1129,6 +1130,10 @@ def _persist_session_state(app: AppContext) -> None:
     persist_session_state(app)
 
 
+def _to_slim_result(hit) -> SearchResult:  # type: ignore[no-untyped-def]
+    return slim_hit(_to_result(hit))
+
+
 def _to_result(hit) -> SearchResult:  # type: ignore[no-untyped-def]
     repo: RepoInfo | None = None
     if hit.repo is not None:
@@ -1392,7 +1397,7 @@ def search_code(
         dedup,
         conversation_aware,
         _ctx(ctx),
-        to_result=_to_result,
+        to_result=_to_slim_result,
         persist_session_state=_persist_session_state,
         track_search_savings_fn=track_search_savings,
         is_git_url_fn=is_git_url,
@@ -1591,7 +1596,7 @@ def get_symbol(
     repo_id = None if include_other_repos else _resolve_target_repo_id(app)
     if repo_id is None and not include_other_repos:
         return []
-    return get_symbol_impl(symbol, limit, app, to_result=_to_result, repo_id=repo_id)
+    return get_symbol_impl(symbol, limit, app, to_result=_to_slim_result, repo_id=repo_id)
 
 
 @mcp.tool(
