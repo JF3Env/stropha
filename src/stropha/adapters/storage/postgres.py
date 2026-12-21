@@ -3034,15 +3034,40 @@ class PostgresStorage:
         return [dict(r) for r in rows]
 
     @_scoped_read
+    def list_repo_identities(self) -> list[RepoStats]:
+        rows = self._raw.execute(
+            "SELECT normalized_key, remote_url, root_path, default_branch, head_commit, "
+            "last_indexed_at FROM repos ORDER BY id;"
+        ).fetchall()
+        return [
+            RepoStats(
+                normalized_key=row["normalized_key"],
+                url=row["remote_url"],
+                local_path=row["root_path"],
+                default_branch=row["default_branch"],
+                head_commit=row["head_commit"],
+                files=0,
+                chunks=0,
+                last_indexed_at=row["last_indexed_at"] or None,
+            )
+            for row in rows
+        ]
+
+    @_scoped_read
     def list_repos(self) -> list[RepoStats]:
         rows = self._raw.execute(
             """
             SELECT r.normalized_key, r.remote_url AS url, r.root_path AS local_path,
                    r.default_branch, r.head_commit, r.last_indexed_at,
-                   COUNT(DISTINCT c.rel_path) AS files,
-                   COUNT(c.id) AS chunks
-            FROM repos r LEFT JOIN chunks c ON c.repo_id = r.id
-            GROUP BY r.id
+                   COALESCE(c.files, 0) AS files,
+                   COALESCE(c.chunks, 0) AS chunks
+            FROM repos r LEFT JOIN (
+                -- Two hash aggregates: COUNT(DISTINCT) would sort every chunk.
+                SELECT repo_id, COUNT(*) AS files, SUM(chunks) AS chunks
+                FROM (SELECT repo_id, rel_path, COUNT(*) AS chunks
+                      FROM chunks GROUP BY repo_id, rel_path) per_file
+                GROUP BY repo_id
+            ) c ON c.repo_id = r.id
             ORDER BY chunks DESC;
             """
         ).fetchall()

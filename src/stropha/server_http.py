@@ -302,7 +302,20 @@ class RestartTolerantFastMCP(FastMCP[Any]):
             raise ToolError(
                 f"Tool {name!r} is not available in MCP profile {self._tool_profile!r}"
             )
+        await self._bind_workspace()
         return await super().call_tool(name, arguments)
+
+    async def _bind_workspace(self) -> None:
+        from .server_runtime import AppContext
+        from .server_workspace import bind_workspace
+
+        try:
+            request = self.get_context().request_context
+        except ValueError:  # called outside an MCP request
+            return
+        app = request.lifespan_context
+        if isinstance(app, AppContext):
+            await bind_workspace(app, request.session)
 
     def streamable_http_app(self) -> Starlette:
         if self._session_manager is None:

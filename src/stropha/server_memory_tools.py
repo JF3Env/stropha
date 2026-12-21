@@ -26,6 +26,7 @@ from .server_models import (
     StalenessResponse,
 )
 from .server_runtime import AppContext
+from .server_workspace import repo_identities, repo_roots
 
 _log = get_logger(__name__)
 
@@ -51,15 +52,11 @@ def _repo_root_path(storage: Any, repo_id: int) -> str | None:
 def _repo_root_path_by_key(storage: Any, repo_key: str) -> str | None:
     """Resolve a local root through the storage adapter's public surface."""
     try:
-        repositories = storage.list_repos()
+        roots = dict(repo_roots(storage))
     except Exception:
         return None
-    for repository in repositories:
-        if getattr(repository, "normalized_key", None) != repo_key:
-            continue
-        local_path = getattr(repository, "local_path", None)
-        return local_path if isinstance(local_path, str) and local_path else None
-    return None
+    local_path = roots.get(repo_key)
+    return local_path if isinstance(local_path, str) and local_path else None
 
 
 def _resolve_repo(
@@ -105,6 +102,12 @@ def _resolve_repo(
         root = _repo_root_path_by_key(app.storage, cand) if rid is not None else None
         return rid, (Path(root) if root else None)
 
+    # The client's folder is known but matches no single repository. Falling back
+    # to the daemon target would answer about an unrelated project.
+    message = getattr(app, "workspace_message", None)
+    if isinstance(message, str):
+        raise ObservationError(message)
+
     # default: the configured target repo
     target = app.config.target_repo
     if target is None:
@@ -139,7 +142,7 @@ def select_repository_impl(repository: str, app: AppContext) -> RepoRef:
         repo_key = candidate
 
     try:
-        repositories = app.storage.list_repos()
+        repositories = repo_identities(app.storage)
     except Exception as exc:
         raise ObservationError(f"Repository metadata is unavailable: {repo_key}") from exc
     repository_stats = next(

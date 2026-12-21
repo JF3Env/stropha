@@ -1004,6 +1004,25 @@ class Storage:
         )
         return int(cur.rowcount or 0)
 
+    def list_repo_identities(self) -> list[RepoStats]:
+        rows = self._conn.execute(
+            "SELECT normalized_key, remote_url, root_path, default_branch, head_commit, "
+            "last_indexed_at FROM repos ORDER BY id"
+        ).fetchall()
+        return [
+            RepoStats(
+                normalized_key=row["normalized_key"],
+                url=row["remote_url"],
+                local_path=row["root_path"],
+                default_branch=row["default_branch"],
+                head_commit=row["head_commit"],
+                files=0,
+                chunks=0,
+                last_indexed_at=row["last_indexed_at"] or None,
+            )
+            for row in rows
+        ]
+
     def list_repos(self) -> list[RepoStats]:
         """Per-repo aggregate counters.
 

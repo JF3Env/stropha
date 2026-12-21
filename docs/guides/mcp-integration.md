@@ -44,6 +44,12 @@ writer thread.
 }
 ```
 
+### Claude Code
+
+```bash
+claude mcp add --scope user --transport http stropha_rag http://127.0.0.1:9741/mcp
+```
+
 ### Claude, Cursor, And Similar Clients
 
 Use the configuration location documented by the client and point its remote
@@ -141,10 +147,13 @@ diagnostic, test-failure, stack-frame, or log-excerpt IDs over a session's
 lifetime, with a 32 KiB per-item and 128 KiB active-content limit. Expiry removes
 content but does not permit an ID to be rebound before reconnect.
 
-Call `select_repository` before repository-local tools. Standard and full hosts
-may instead use `observe_agent_state`; its validated repository updates the same
-session default. Explicit repository arguments take precedence. Sessions that do
-not select or report a repository retain the daemon target as a legacy fallback.
+The client's open folder selects the session repository: on the first tool call
+the daemon asks for the MCP roots, which Claude Code and OpenCode provide. When
+that folder is not indexed, or contains several indexed repositories, tools say so
+instead of answering about another project. Call `select_repository` to switch;
+standard and full hosts may use `observe_agent_state`, which updates the same
+default. Explicit repository arguments take precedence. Clients without roots
+that select nothing keep the daemon target as a legacy fallback.
 
 `resolve_agent_instructions` defaults to the session repository and observed
 active file, while explicit `repo` and `path` selectors take precedence. It

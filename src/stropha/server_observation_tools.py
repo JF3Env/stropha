@@ -17,11 +17,12 @@ from .models import (
 )
 from .server_models import AgentObservationResponse, RuntimeArtifactResponse
 from .server_runtime import AppContext
+from .server_workspace import repo_identities
 
 
 def _indexed_repository_roots(app: AppContext) -> dict[str, Path | None]:
     try:
-        repositories = app.storage.list_repos()
+        repositories = repo_identities(app.storage)
     except Exception as exc:
         raise ObservationError("Could not resolve indexed repositories") from exc
 
