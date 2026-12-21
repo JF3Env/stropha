@@ -126,6 +126,11 @@ session without a selection or snapshot retains the daemon target as a
 compatibility fallback; session scope never changes the daemon-wide watcher or
 pipeline target.
 
+The MCP roots of the client set the session repository on the first tool call
+(`server_workspace.py`). A folder that matches no single indexed repository makes
+repository-local tools fail with an explanation, never fall back to the daemon
+target. Clients without roots keep that fallback.
+
 `select_repository` provides the same session-local default with a compact schema
 available in `core`. It accepts an exact indexed normalized key or absolute local
 path and is cleared on reconnect. Standard and full hosts may use the richer

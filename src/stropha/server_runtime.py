@@ -109,6 +109,10 @@ class AppContext:
     recent_trace_ids: deque[str] = field(default_factory=lambda: deque(maxlen=256))
     scratchpad: str = ""
     selected_repository: str | None = None
+    # Set once the client's open folder was looked up (see server_workspace).
+    workspace_checked: bool = False
+    # Why no repository could be selected from that folder, for the agent.
+    workspace_message: str | None = None
     agent_state: AgentStateSnapshotV1 | None = None
     runtime_artifacts: dict[str, RuntimeArtifactV1] = field(default_factory=dict)
     runtime_artifact_ids_seen: set[str] = field(default_factory=set)

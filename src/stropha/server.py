@@ -29,6 +29,7 @@ import json
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, cast
 
 from mcp.server.fastmcp import Context
@@ -36,7 +37,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__
 from .config import MCP_PROFILES, Config, get_config, get_config_info, reset_config
-from .errors import AgentContextError, ConfigError, EmbeddingDimensionMismatchError, StrophaError
+from .errors import (
+    AgentContextError,
+    ConfigError,
+    EmbeddingDimensionMismatchError,
+    ObservationError,
+    StrophaError,
+)
 from .logging import configure_logging, get_logger
 from .meta.decorator import traced
 from .models import AgentStateSnapshotV1, RepoRef, RuntimeArtifactV1
@@ -205,6 +212,7 @@ from .server_session_tools import (
     reset_dedup_impl,
     unpin_chunks_impl,
 )
+from .server_workspace import locate_path, repo_roots
 from .watch import WatchController
 
 log = get_logger(__name__)
@@ -256,7 +264,7 @@ TOOL SELECTION GUIDE (use the most specific tool):
 
 WORKFLOW TIPS:
 1. Call capabilities to inspect the active static tool profile
-2. Call select_repository with the current indexed repository before repository-local tools
+2. Your open folder selects the repository. Call select_repository only to switch to another one
 3. Standard/full hosts may instead report the repository through observe_agent_state
 4. Start with search_code or get_symbol to find entry points
 5. Use get_file_outline before reading a full file — saves context tokens
@@ -1196,8 +1204,8 @@ def capabilities() -> CapabilitiesResponse:
     title="Select session repository",
     description=(
         "Bind this MCP session's default repository using an exact indexed normalized "
-        "key or absolute local path. Call once at session start before repository-local "
-        "tools. Explicit per-call repository selectors still win, and reconnecting clears "
+        "key or absolute local path. The client's open folder is selected automatically, so "
+        "this is only needed to switch to another repository. Explicit per-call repository selectors still win, and reconnecting clears "
         "the selection. Available in every profile."
     ),
 )
@@ -1611,8 +1619,8 @@ def list_repos(*, ctx: Context) -> list[RepoSummary]:
         "Returns the symbolic structure: classes, methods, functions with their line ranges. "
         "Use this to decide WHICH parts of a file to read, instead of reading the whole file. "
         "Example: get_file_outline('src/services/user.py') → shows all classes/methods, "
-        "then you can Read just lines 45-67 for the specific method you need. Defaults to "
-        "the current repository; include_other_repos=True broadens path matching."
+        "then you can Read just lines 45-67 for the specific method you need. Absolute paths "
+        "work for any indexed repository; relative ones use the current repository; include_other_repos=True broadens path matching."
     ),
 )
 @traced("get_file_outline")
@@ -1622,12 +1630,25 @@ def get_file_outline(
     *,
     ctx: Context,
 ) -> list[OutlineEntry]:
-    """Return the chunk-level outline of a file path (repo-relative)."""
+    """Return the chunk-level outline of a file path (repo-relative or absolute)."""
     app = _ctx(ctx)
-    repo_id = None if include_other_repos else _resolve_target_repo_id(app)
-    if repo_id is None and not include_other_repos:
-        return []
-    return get_file_outline_impl(path, app, repo_id=repo_id)
+    located = locate_path(Path(path), repo_roots(app.storage)) if Path(path).is_absolute() else None
+    if located is not None:
+        repo_id = _resolve_target_repo_id(app, repo=located[0])
+        path = located[1]
+    else:
+        repo_id = None if include_other_repos else _resolve_target_repo_id(app)
+    entries = (
+        get_file_outline_impl(path, app, repo_id=repo_id)
+        if repo_id is not None or include_other_repos
+        else []
+    )
+    if not entries:
+        raise ObservationError(
+            f"No outline: {path!r} is not in the index of the current repository. Read the "
+            "file directly, or check the path (relative to the repository root, or absolute)."
+        )
+    return entries
 
 
 @mcp.tool(

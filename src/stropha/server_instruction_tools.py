@@ -15,6 +15,7 @@ from .server_memory_tools import _resolve_repo
 from .server_models import InstructionContextResponse, InstructionSourceEntry
 from .server_observation_tools import _canonical_relative_path
 from .server_runtime import AppContext
+from .server_workspace import repo_identities
 
 INSTRUCTION_FILENAMES = ("AGENTS.md", "CLAUDE.md")
 DEFAULT_INSTRUCTION_CHARS = 16_000
@@ -46,7 +47,7 @@ def _indexed_repository(app: AppContext, repo: str | None) -> tuple[str, Path]:
     if repo_id is None:
         raise InstructionResolutionError("Current repository is not indexed")
     try:
-        repositories = app.storage.list_repos()
+        repositories = repo_identities(app.storage)
     except Exception as exc:
         raise InstructionResolutionError("Could not resolve indexed repositories") from exc
 

@@ -164,7 +164,7 @@ def build_index_watermark(
 ) -> list[Any]:
     """Per-repo freshness stamps (WIN-349) for the repos in a search result set.
 
-    Cheap by design: one ``list_repos()`` read, no git per query. Returns
+    Cheap by design: one read of the ``repos`` table, no git per query. Returns
     ``IndexWatermark`` rows only for the repos in ``repo_keys``; empty when
     there is nothing to stamp. The deep commits-behind check stays in
     ``index_health``.
@@ -173,10 +173,11 @@ def build_index_watermark(
     if not wanted:
         return []
     from .server_models import IndexWatermark
+    from .server_workspace import repo_identities
 
     now = (now_fn or _utcnow)()
     out: list[Any] = []
-    for r in storage.list_repos():
+    for r in repo_identities(storage):
         if r.normalized_key in wanted:
             out.append(
                 IndexWatermark(
