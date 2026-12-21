@@ -49,3 +49,61 @@ def test_compact_output_keeps_nulls_the_schema_requires() -> None:
 @pytest.mark.parametrize("output", [["text"], {"a": None}])
 def test_compact_output_passes_other_shapes_through(output: object) -> None:
     assert compact_output(output, None) is output
+
+
+def _node(name: str, *, repo_id: int = 1, file_type: str = "code") -> dict:
+    return {
+        "node_id": f"1:{name}",
+        "label": f"{name}()",
+        "file_type": file_type,
+        "source_file": "src/a.py",
+        "source_location": "L3",
+        "repo_id": repo_id,
+        "chunk": {
+            "rel_path": "src/a.py",
+            "start_line": 3,
+            "end_line": 90,
+            "snippet": f"\ndef {name}(x):\n    return 1",
+        },
+    }
+
+
+def _slim(tool: str, structured: dict) -> dict:
+    return compact_output(([], structured), None, tool)[1]
+
+
+def test_graph_answers_name_symbols_and_show_one_line_of_code() -> None:
+    edge = {
+        "source": "1:save",
+        "target": "1:commit",
+        "relation": "calls",
+        "confidence": "EXTRACTED",
+        "source_file": "src/a.py",
+        "source_location": "L40",
+    }
+    full = {
+        "symbol": "commit",
+        "resolved_node": "1:commit",
+        "callers": [_node("save")],
+        "edges": [edge, {**edge, "confidence": "INFERRED"}],
+    }
+    slim = _slim("find_callers", full)
+    assert slim["callers"] == [
+        {
+            "label": "save()",
+            "source_file": "src/a.py",
+            "source_location": "L3",
+            "lines": "3-90",
+            "code": "def save(x):",
+        }
+    ]
+    call = {"source": "save()", "relation": "calls", "target": "commit", "at": "src/a.py:40"}
+    assert slim["edges"] == [call, {**call, "confidence": "INFERRED"}]
+    assert "node_id" in full["callers"][0]  # the original stays intact
+
+
+def test_graph_answers_keep_prose_and_tell_repositories_apart() -> None:
+    doc = _node("why", file_type="rationale")
+    slim = _slim("find_related", {"related": [doc, _node("f", repo_id=2)]})
+    assert slim["related"][0] == doc
+    assert slim["related"][1]["repo_id"] == 2

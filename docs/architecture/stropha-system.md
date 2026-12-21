@@ -927,6 +927,11 @@ campos nulos, e com `repo` reduzido a `normalized_key` e `local_path`
 `expand_chunk` devolve a proveniência completa descrita acima. Falha de busca vira
 erro da ferramenta, nunca lista vazia.
 
+As ferramentas de grafo (`find_callers`, `find_related`, `find_tests_for`,
+`get_community`, `blast_radius_tool`) mostram a primeira linha de cada símbolo e a
+faixa de linhas, sem o trecho de 400 caracteres nem identificadores internos; nós que
+não são código mantêm o texto.
+
 Resultados lidos apenas do índice carregam a versão completa do arquivo, mas
 deixam `source_slice_sha256` nulo porque o hash do conteúdo transformado do
 chunk não prova os bytes literais da faixa. Ferramentas que relêem o working
