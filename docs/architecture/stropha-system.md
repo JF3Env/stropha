@@ -865,6 +865,10 @@ persistência e não interpreta as instruções.
 
 ### 9.3 Formato de resposta
 
+`search_code` busca `3 × top_k` candidatos e mostra primeiro o melhor trecho de cada
+arquivo; outros trechos do mesmo arquivo só ocupam as vagas que sobrarem. Assim, uma
+busca restrita a um arquivo continua devolvendo vários trechos dele.
+
 Padrão para `search_code`:
 
 ```jsonc

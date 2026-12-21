@@ -84,7 +84,8 @@ def search_code_impl(
     top_k = max(1, min(top_k, 30))
 
     has_filters = any([language, path_prefix, kind, exclude_tests])
-    fetch_k = top_k * 3 if has_filters else top_k
+    # Over-fetch so filters and the one-hit-per-file order have spare candidates.
+    fetch_k = top_k * 3
 
     conversation_context: str | None = None
     if conversation_aware and app.recent_queries:
@@ -148,6 +149,14 @@ def search_code_impl(
             if hit.chunk_id in app.pinned_chunk_ids or hit.chunk_id not in app.seen_chunk_ids
         ]
         dedup_filtered = before - len(hits)
+
+    # Show the best hit of each file first; further hits of the same file only
+    # fill slots left over, so a search narrowed to one file still returns them.
+    from .retrieval.packing import diversify_hits
+
+    hits, _ = diversify_hits(hits, max_chunks_per_file=1)
+    if not include_facets:
+        hits = hits[:top_k]
 
     pinned_prefix_count = 0
     if app.pinned_chunk_ids:
