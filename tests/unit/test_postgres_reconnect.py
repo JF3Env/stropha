@@ -13,6 +13,8 @@ reconnects, rebinding the SQLite-dialect shim so all downstream consumers heal.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import psycopg
 
 from stropha.adapters.storage.postgres import PostgresStorage, _CompatConn
@@ -24,14 +26,15 @@ class _FakeRaw:
     def __init__(self, *, closed: bool = False, ping_error: Exception | None = None) -> None:
         self.closed = closed
         self._ping_error = ping_error
-        self.rolled_back = False
+        self.committed = False
         self.close_called = False
+        self.info = SimpleNamespace(transaction_status=psycopg.pq.TransactionStatus.IDLE)
 
     def cursor(self) -> _FakeCursor:
         return _FakeCursor(self._ping_error)
 
-    def rollback(self) -> None:
-        self.rolled_back = True
+    def commit(self) -> None:
+        self.committed = True
 
     def close(self) -> None:
         self.closed = True
@@ -74,7 +77,7 @@ def test_ensure_connected_noop_when_healthy() -> None:
     st.ensure_connected()
 
     assert st._raw is alive
-    assert alive.rolled_back is True  # ping transaction was closed cleanly
+    assert alive.committed is True  # ping transaction was closed cleanly
     assert alive.close_called is False
 
 
@@ -132,7 +135,7 @@ def test_ensure_connected_skips_while_index_lock_held() -> None:
 
     st.ensure_connected()
 
-    assert alive.rolled_back is False  # skipped entirely (no ping)
+    assert alive.committed is False  # skipped entirely (no ping)
 
 
 def test_release_index_lock_rolls_back_aborted_transaction_first() -> None:

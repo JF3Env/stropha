@@ -11,7 +11,7 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
-import jsonschema
+import jsonschema  # type: ignore[import-untyped]
 from mcp.types import ContentBlock, TextContent
 
 from .server_models import RepoInfo, SearchResult

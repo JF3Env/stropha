@@ -564,7 +564,25 @@ class PostgresStorage:
         import psycopg
         from psycopg.rows import dict_row
 
-        return psycopg.connect(self._dsn, row_factory=dict_row, autocommit=False)
+        scope_lock = self._scoped_read_lock
+
+        class SharedConnection(psycopg.Connection[Any]):
+            """End a transaction only when no other thread is in a scoped read.
+
+            psycopg rejects ``commit()``/``rollback()`` while any thread is inside
+            ``transaction()``. The health check runs one on every MCP call, so
+            two active sessions used to break each other's searches.
+            """
+
+            def commit(self) -> None:
+                with scope_lock:
+                    super().commit()
+
+            def rollback(self) -> None:
+                with scope_lock:
+                    super().rollback()
+
+        return SharedConnection.connect(self._dsn, row_factory=dict_row, autocommit=False)
 
     def _open_read_pool(self) -> Any:
         """Create the independent bounded pool used by retrieval reads."""
@@ -642,9 +660,13 @@ class PostgresStorage:
             if self._raw.closed:
                 self._reconnect()
                 return
+            if self._raw.info.transaction_status == psycopg.pq.TransactionStatus.INERROR:
+                self._raw.rollback()  # otherwise every later statement fails
             with self._raw.cursor() as cur:
                 cur.execute("SELECT 1")
-            self._raw.rollback()
+            # Commit, not rollback: another session's write may sit between its
+            # INSERT and its own commit, and a rollback here would discard it.
+            self._raw.commit()
         except (psycopg.OperationalError, psycopg.InterfaceError):
             try:
                 self._reconnect()
