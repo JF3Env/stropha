@@ -39,10 +39,6 @@ class EmbeddingDimensionMismatchError(StorageError):
     """The persisted index and configured embedder use different dimensions."""
 
 
-class RetrievalError(StrophaError):
-    """Failure during query execution."""
-
-
 class ObservationError(StrophaError):
     """Invalid or over-quota ephemeral agent observation."""
 
