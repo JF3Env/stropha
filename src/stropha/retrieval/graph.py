@@ -577,6 +577,8 @@ def get_community(
                 "resolved_node": nid,
                 "community": None,
                 "members": [],
+                "message": "This graph has no community for the symbol. Incremental graph "
+                "updates skip clustering; use find_related for its neighbours.",
             }
         cid = row["community_id"]
 

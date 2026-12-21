@@ -8,7 +8,7 @@ is what gets trimmed. Dropped fields are nulls and per-hit provenance that
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import jsonschema  # type: ignore[import-untyped]
@@ -33,6 +33,64 @@ def slim_hit(hit: SearchResult) -> SearchResult:
     )
 
 
+def _slim_node(node: dict[str, Any], *, show_repo: bool) -> dict[str, Any]:
+    """One line of code instead of the first 400 characters of the function."""
+    chunk = node.get("chunk")
+    if node.get("file_type") != "code" or not isinstance(chunk, dict):
+        return node  # the text of a doc or comment node is its answer
+    first_line = next((x.strip() for x in (chunk["snippet"] or "").splitlines() if x.strip()), "")
+    slim = {
+        "label": node["label"],
+        "source_file": node["source_file"],
+        "source_location": node["source_location"],
+        "repo_id": node.get("repo_id") if show_repo else None,
+        "lines": f"{chunk['start_line']}-{chunk['end_line']}",
+        "code": first_line[:160],
+        "community": node.get("community"),
+        "edge": node.get("edge"),
+        "via": node.get("via"),
+    }
+    if chunk["rel_path"] != node["source_file"]:
+        slim["chunk_path"] = chunk["rel_path"]
+    return slim
+
+
+def slim_graph(payload: dict[str, Any]) -> dict[str, Any]:
+    """Shorten graph answers; edges name symbols and the line of the call."""
+    slim = dict(payload)
+    labels: dict[str, str] = {}
+    node_keys = ("callers", "related", "tests", "members")
+    repos = {n.get("repo_id") for key in node_keys for n in payload.get(key) or []}
+    for key in node_keys:
+        nodes = payload.get(key)
+        if isinstance(nodes, list):
+            labels.update({n["node_id"]: n["label"] for n in nodes if "node_id" in n})
+            slim[key] = [_slim_node(n, show_repo=len(repos) > 1) for n in nodes]
+    if payload.get("resolved_node") and payload.get("symbol"):
+        labels[payload["resolved_node"]] = payload["symbol"]
+    if isinstance(payload.get("edges"), list):
+        slim["edges"] = [
+            {
+                "source": labels.get(e["source"], e["source"]),
+                "relation": e["relation"],
+                "target": labels.get(e["target"], e["target"]),
+                "at": f"{e['source_file']}:{(e['source_location'] or '').removeprefix('L')}",
+                "confidence": None if e["confidence"] == "EXTRACTED" else e["confidence"],
+            }
+            for e in payload["edges"]
+        ]
+    return slim
+
+
+_SLIMMERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "find_callers": slim_graph,
+    "find_related": slim_graph,
+    "find_tests_for": slim_graph,
+    "get_community": slim_graph,
+    "blast_radius_tool": slim_graph,
+}
+
+
 def _without_nulls(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: _without_nulls(item) for key, item in value.items() if item is not None}
@@ -41,15 +99,16 @@ def _without_nulls(value: Any) -> Any:
     return value
 
 
-def compact_output(output: Any, schema: dict[str, Any] | None) -> Any:
-    """Drop nulls and indentation from a FastMCP ``(content, structured)`` pair."""
+def compact_output(output: Any, schema: dict[str, Any] | None, tool: str = "") -> Any:
+    """Slim one tool's answer, then drop nulls and indentation from a FastMCP ``(content, structured)`` pair."""
     if not (isinstance(output, tuple) and len(output) == 2 and isinstance(output[1], dict)):
         return output
-    structured = _without_nulls(output[1])
+    full = _SLIMMERS[tool](output[1]) if tool in _SLIMMERS else output[1]
+    structured = _without_nulls(full)
     if schema is not None:
         try:
             jsonschema.validate(structured, schema)
         except jsonschema.ValidationError:
-            structured = output[1]  # a required field is null here: keep them all
+            structured = full  # a required field is null here: keep them all
     text = json.dumps(structured, ensure_ascii=False, separators=(",", ":"))
     return [TextContent(type="text", text=text)], structured
