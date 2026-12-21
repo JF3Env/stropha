@@ -1830,12 +1830,12 @@ def remember(
     title="Recall project-scoped facts",
     description=(
         "WIN-223 — read long-term notes about THIS repo that the agent "
-        "(or a previous session) curated via remember(). Filter by "
-        "``kind`` to fetch a single category (e.g. all decisions), "
-        "and/or by ``key`` for a specific entry. No filters returns "
-        "the most-recently updated entries across every kind, capped "
-        "by ``limit``. Expired entries are hidden by default; pass "
-        "include_expired=True for audit."
+        "(or a previous session) curated via remember(). Pass ``query`` "
+        "with a few words to get the notes about a topic, best match "
+        "first. Filter by ``kind`` for one category (e.g. all decisions) "
+        "or by ``key`` for one entry. No filters returns the most "
+        "recently updated entries, with long values shortened. Expired "
+        "entries are hidden unless include_expired=True."
     ),
 )
 @traced("recall")
@@ -1847,6 +1847,7 @@ def recall(
     limit: int = 50,
     include_expired: bool = False,
     repo: str | None = None,
+    query: str | None = None,
 ) -> RecallResponse:
     """Fetch project-memory entries (``repo`` = key/path; default target repo)."""
     return recall_impl(
@@ -1857,6 +1858,7 @@ def recall(
         include_expired=include_expired,
         resolve_target_repo_id_fn=_resolve_target_repo_id,
         repo=repo,
+        query=query,
     )
 
 
@@ -2203,8 +2205,8 @@ def record_episode(
     title="Recall task episodes",
     description=(
         "WIN-225 — fetch past episodes for THIS repo. Pass ``query`` "
-        "to filter by free-text match in title/summary (case-"
-        "insensitive substring); omit it for the most-recent episodes "
+        "to find episodes by phrase or, failing that, by their words; "
+        "omit it for the most-recent episodes "
         "across all topics. ``since`` (ISO timestamp) filters to "
         "episodes created on/after that time, useful for 'what did I "
         "do this week?'. ``limit`` clamps at 200."

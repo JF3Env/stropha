@@ -100,6 +100,30 @@ def slim_context(payload: dict[str, Any]) -> dict[str, Any]:
     return slim
 
 
+def _pick(entry: dict[str, Any], *keys: str) -> dict[str, Any]:
+    slim = {key: entry[key] for key in keys if entry.get(key)}
+    for key in ("created_at", "updated_at"):
+        if key in slim:
+            slim[key] = slim[key][:10]  # the day is enough
+    return slim
+
+
+def slim_receipt(payload: dict[str, Any]) -> dict[str, Any]:
+    """Confirm a write without repeating the text the agent has just sent."""
+    entry = payload.get("entry")
+    return {**payload, "entry": entry and _pick(entry, "id", "title", "kind", "key", "expires_at")}
+
+
+def slim_memories(payload: dict[str, Any]) -> dict[str, Any]:
+    keys = ("kind", "key", "value", "updated_at", "expires_at")
+    return {**payload, "entries": [_pick(e, *keys) for e in payload["entries"]]}
+
+
+def slim_episodes(payload: dict[str, Any]) -> dict[str, Any]:
+    keys = ("id", "title", "summary", "touched_files", "touched_symbols", "created_at")
+    return {**payload, "entries": [_pick(e, *keys) for e in payload["entries"]]}
+
+
 _SLIMMERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "find_callers": slim_graph,
     "find_related": slim_graph,
@@ -109,6 +133,10 @@ _SLIMMERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "assemble_context": slim_context,
     "assemble_agent_context": slim_context,
     "execute_investigation": slim_context,
+    "remember": slim_receipt,
+    "record_episode": slim_receipt,
+    "recall": slim_memories,
+    "recall_episodes": slim_episodes,
 }
 
 

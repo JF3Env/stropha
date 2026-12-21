@@ -431,10 +431,10 @@ class MemoryEntry(BaseModel):
 
     kind: str
     key: str
-    value: str
+    value: str = ""
     source: str | None = None
-    created_at: str
-    updated_at: str
+    created_at: str = ""
+    updated_at: str = ""
     expires_at: str | None = None
     provenance_commit: str | None = Field(
         default=None,
@@ -467,6 +467,9 @@ class RecallResponse(BaseModel):
     repo: str | None = Field(
         default=None,
         description="normalized_key of the repo the entries belong to.",
+    )
+    note: str | None = Field(
+        default=None, description="Why entries are missing or cut, and how to get them."
     )
 
 
@@ -563,8 +566,8 @@ class EpisodeEntry(BaseModel):
     session_id: str | None = None
     touched_files: list[str] = Field(default_factory=list)
     touched_symbols: list[str] = Field(default_factory=list)
-    created_at: str
-    updated_at: str
+    created_at: str = ""
+    updated_at: str = ""
     provenance_commit: str | None = Field(
         default=None,
         description=(
@@ -587,6 +590,7 @@ class RecallEpisodesResponse(BaseModel):
 
     entries: list[EpisodeEntry]
     repo: str | None = None
+    note: str | None = Field(default=None, description="Why entries are missing.")
 
 
 class CoOccurrenceResponse(BaseModel):
