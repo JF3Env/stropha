@@ -946,6 +946,10 @@ de `… line N:`, as linhas que melhor casam com a pergunta (`retrieval/snippets
 do começo do chunk. Em 294 títulos de commit, o trecho passou a mostrar uma linha alterada
 pelo commit em 48% dos casos, contra 44% (12 melhores, 1 pior, p=0,003), com menos texto.
 
+**Outline.** `get_file_outline` não envia `chunk_id`: nas chamadas reais do opencode, o
+passo seguinte foi ler o arquivo, nunca expandir o chunk. ABBA com agente local, 40 perguntas:
+acertos iguais (1,0), tokens 15,5 mil → 7,0 mil (p=5e-10).
+
 **Memória.** `remember` e `record_episode` confirmam a gravação sem repetir o texto enviado.
 `recall(query=...)` ordena as notas pelas palavras da pergunta; sem filtro, as notas mais antigas
 que passam de 8.000 caracteres aparecem resumidas, e `key=` devolve o texto inteiro.
