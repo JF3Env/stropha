@@ -15,7 +15,9 @@ Covers:
 
 from __future__ import annotations
 
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -245,9 +247,18 @@ class TestRunGraphifyCommand:
             run_graphify(tmp_path, graphify_bin="/usr/bin/graphify")
 
         cmd = mock_run.call_args[0][0]
-        assert cmd[0] == "/usr/bin/graphify"
-        assert cmd[1] == "update"
-        assert cmd[2] == str(tmp_path)
+        assert cmd[-3:] == ["/usr/bin/graphify", "update", str(tmp_path)]
+
+    @pytest.mark.skipif(shutil.which("prlimit") is None, reason="needs prlimit")
+    def test_memory_hungry_graphify_fails_instead_of_exhausting_ram(
+        self, tmp_path: Path
+    ) -> None:
+        hungry = tmp_path / "graphify"
+        hungry.write_text(f"#!{sys.executable}\nx = bytearray(256 * 1024**2)\n")
+        hungry.chmod(0o755)
+        with patch("stropha.pipeline.graphify_runner.MAX_MEMORY_BYTES", 128 * 1024**2):
+            result = run_graphify(tmp_path, graphify_bin=str(hungry))
+        assert result.error is not None and "MemoryError" in result.error
 
     def test_cwd_is_repo(self, tmp_path: Path) -> None:
         """subprocess.run should use repo as cwd."""

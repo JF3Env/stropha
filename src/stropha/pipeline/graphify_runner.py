@@ -37,6 +37,19 @@ log = get_logger(__name__)
 # a large repo (~50k LOC) can take 30-60s.  120s leaves generous margin.
 DEFAULT_TIMEOUT_S = 120
 
+# Memory cap for one graphify process. On a folder holding gigabytes of data
+# files it can otherwise grow past 40 GB within the timeout and make the kernel
+# kill unrelated programs. A capped run fails and the graph is simply not refreshed.
+MAX_MEMORY_BYTES = 8 * 1024**3
+
+
+def _memory_capped(cmd: list[str]) -> list[str]:
+    """Prefix ``cmd`` with a memory limit where ``prlimit`` exists (Linux)."""
+    prlimit = shutil.which("prlimit")
+    if prlimit is None:
+        return cmd
+    return [prlimit, f"--data={MAX_MEMORY_BYTES}", *cmd]
+
 
 @dataclass
 class GraphifyResult:
@@ -130,7 +143,7 @@ def run_graphify(
     t0 = time.monotonic()
     try:
         proc = subprocess.run(
-            cmd,
+            _memory_capped(cmd),
             capture_output=True,
             text=True,
             timeout=timeout_s,
