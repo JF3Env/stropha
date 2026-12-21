@@ -120,3 +120,16 @@ def test_context_answers_carry_the_evidence_once() -> None:
     assert _slim("assemble_context", inner)["sections"] == []
     empty = {"bundle": "", "sections": [{"hits": [1]}]}
     assert _slim("assemble_context", empty) == empty
+
+
+def test_outlines_leave_out_chunk_ids() -> None:
+    from stropha.server_models import OutlineEntry
+
+    entry = {"chunk_id": "sha256:" + "a" * 64, "kind": "method", "symbol": "A.b"}
+    entry |= {"start_line": 3, "end_line": 9}
+    schema = {
+        "type": "object",
+        "properties": {"result": {"type": "array", "items": OutlineEntry.model_json_schema()}},
+    }
+    _, sent = compact_output(([], {"result": [entry]}), schema, "get_file_outline")
+    assert sent == {"result": [{"kind": "method", "symbol": "A.b", "start_line": 3, "end_line": 9}]}

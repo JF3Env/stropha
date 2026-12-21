@@ -301,7 +301,7 @@ class SearchResponse(BaseModel):
 
 
 class OutlineEntry(BaseModel):
-    chunk_id: str
+    chunk_id: str = ""
     kind: str
     symbol: str | None = None
     start_line: int

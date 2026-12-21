@@ -124,6 +124,14 @@ def slim_episodes(payload: dict[str, Any]) -> dict[str, Any]:
     return {**payload, "entries": [_pick(e, *keys) for e in payload["entries"]]}
 
 
+def slim_outline(payload: dict[str, Any]) -> dict[str, Any]:
+    """Agents read the lines next; nobody expanded an outline's chunk ids."""
+    entries = payload.get("result")
+    if not isinstance(entries, list):
+        return payload
+    return {**payload, "result": [{k: v for k, v in e.items() if k != "chunk_id"} for e in entries]}
+
+
 _SLIMMERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "find_callers": slim_graph,
     "find_related": slim_graph,
@@ -133,6 +141,7 @@ _SLIMMERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "assemble_context": slim_context,
     "assemble_agent_context": slim_context,
     "execute_investigation": slim_context,
+    "get_file_outline": slim_outline,
     "remember": slim_receipt,
     "record_episode": slim_receipt,
     "recall": slim_memories,
