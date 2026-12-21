@@ -123,6 +123,17 @@ def test_detect_with_remote(tmp_path: Path) -> None:
     assert ident.head_commit is not None
 
 
+@pytest.mark.parametrize("remote", ["/srv/repos/origin", "../origin", "file:///srv/origin.git"])
+def test_detect_ignores_a_remote_in_a_local_folder(tmp_path: Path, remote: str) -> None:
+    repo = tmp_path / "copy"
+    repo.mkdir()
+    _init_repo(repo, remote=remote)
+    ident = detect(repo)
+    assert ident.normalized_key == f"local:{repo}"
+    assert ident.remote_url is None
+    assert ident.head_commit is not None
+
+
 def test_detect_strips_auth_token(tmp_path: Path) -> None:
     repo = tmp_path / "leaky"
     repo.mkdir()

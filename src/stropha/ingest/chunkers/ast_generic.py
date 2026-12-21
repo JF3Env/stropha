@@ -8,12 +8,17 @@ Strategy (spec §3.3.1 hierarchical):
 We skip emitting a container body chunk if it is identical to the file (i.e.
 the file is a single class) — would only duplicate content with the methods.
 
+Lines that no function chunk holds (constants, settings, class fields, scripts,
+code inside anonymous callbacks) become ``code`` chunks, so every line of code is
+searchable. Runs with only imports, comments or brackets are left out.
+
 Files smaller than `SIMPLE_FILE_LINES` lines just emit one file-level chunk
 (no point in AST decomposition for utility files).
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -45,6 +50,18 @@ _LEAF_KINDS = {
     "Function", "Method", "Constructor", "Getter", "Setter",
     "AssociatedFunction",
 }
+
+
+# Lines that carry no searchable code of their own.
+_NOISE_LINE = re.compile(
+    r"\s*(?:import\b|from\s+\S+\s+import\b|package\b|using\b|use\s|#include\b|export\s+\*"
+    r"|//|/\*|\*|#|@|[\W_]*$)"
+)
+_LONG_IMPORT = re.compile(r"^(?:import|from|export|use)\b[^;=(){}\n]*[{(][^{}()]*[})]", re.M)
+_FUNCTION_KINDS = ("function", "method")
+
+# Leftover code has no natural unit, so keep it near the size of a long function.
+MAX_LEFTOVER_CHARS = 3_000
 
 
 def _kind_str(item: Any) -> str:
@@ -135,8 +152,72 @@ class AstGenericChunker:
 
         if emitted == 0:
             yield from self._file_chunk(file, content, line_total)
+            return
+        yield from self._remaining_code(file, content, list(emitted_by_id.values()))
 
     # ---- internals ----
+
+    def _remaining_code(
+        self, file: SourceFile, content: str, chunks: list[Chunk]
+    ) -> Iterator[Chunk]:
+        """Emit the runs of lines that no function chunk holds."""
+        lines = content.splitlines(keepends=True)
+        noise = [_NOISE_LINE.match(line) is not None for line in lines]
+        for block in _LONG_IMPORT.finditer(content):
+            first = content.count("\n", 0, block.start())
+            for index in range(first, content.count("\n", 0, block.end()) + 1):
+                noise[index] = True
+        held = [False] * len(lines)
+        for chunk in chunks:
+            if chunk.kind.startswith(_FUNCTION_KINDS):
+                for index in range(chunk.start_line - 1, min(chunk.end_line, len(lines))):
+                    held[index] = True
+        containers = [c for c in chunks if not c.kind.startswith(_FUNCTION_KINDS)]
+
+        run: list[int] = []
+        size = 0
+        for index, line in enumerate(lines):
+            if held[index]:
+                yield from self._code_chunk(file, lines, noise, run, containers)
+                run, size = [], 0
+                continue
+            # Split long runs, at a blank line when there is one nearby.
+            full = size + len(line) > MAX_LEFTOVER_CHARS
+            if full or (size > MAX_LEFTOVER_CHARS * 2 // 3 and not line.strip()):
+                yield from self._code_chunk(file, lines, noise, run, containers)
+                run, size = [], 0
+            run.append(index)
+            size += len(line)
+        yield from self._code_chunk(file, lines, noise, run, containers)
+
+    def _code_chunk(
+        self,
+        file: SourceFile,
+        lines: list[str],
+        noise: list[bool],
+        run: list[int],
+        containers: list[Chunk],
+    ) -> Iterator[Chunk]:
+        code = [index for index in run if not noise[index]]
+        if sum(len(lines[index].strip()) for index in code) < MIN_CHARS_PER_CHUNK:
+            return
+        start, end = code[0] + 1, code[-1] + 1
+        around = [c for c in containers if c.start_line <= start and end <= c.end_line]
+        parent = min(around, key=lambda c: c.end_line - c.start_line, default=None)
+        text = "".join(lines[start - 1 : end])
+        digest = sha256_hex(text)
+        yield Chunk(
+            chunk_id=make_chunk_id(file.rel_path, start, end, digest),
+            rel_path=file.rel_path,
+            language=file.language,
+            kind="code",
+            symbol=None,
+            parent_chunk_id=parent.chunk_id if parent else None,
+            start_line=start,
+            end_line=end,
+            content=text,
+            content_hash=digest,
+        )
 
     def _file_chunk(self, file: SourceFile, content: str, line_total: int) -> Iterator[Chunk]:
         """Emit a single file-level chunk (or split if oversized)."""

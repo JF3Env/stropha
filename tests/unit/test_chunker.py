@@ -8,7 +8,7 @@ from pathlib import Path
 from stropha.ingest.chunker import Chunker
 from stropha.ingest.chunkers.base import MAX_CHARS_PER_CHUNK
 from stropha.ingest.chunkers.fallback import FallbackChunker
-from stropha.models import SourceFile
+from stropha.models import Chunk, SourceFile
 
 
 def _make_file(tmp_path: Path, name: str, content: str, language: str = "python") -> SourceFile:
@@ -143,3 +143,52 @@ def test_chunker_deterministic_ids(tmp_path: Path) -> None:
     first = list(Chunker().chunk([sf]))
     second = list(Chunker().chunk([sf]))
     assert [c.chunk_id for c in first] == [c.chunk_id for c in second]
+
+
+# --------------------------------------------------------------------------- leftover code
+
+
+def _ast_chunks(tmp_path: Path, name: str, language: str, source: str) -> list[Chunk]:
+    from stropha.ingest.chunkers.ast_generic import AstGenericChunker
+
+    path = tmp_path / name
+    path.write_text(source, encoding="utf-8")
+    file = SourceFile(
+        path=path, rel_path=name, language=language, size_bytes=len(source.encode())
+    )
+    return list(AstGenericChunker(language).chunk(file, source))
+
+
+def test_code_outside_functions_is_indexed(tmp_path: Path) -> None:
+    source = (
+        "import os\nfrom a import (\n    first_name,\n    second_name,\n)\n\n"
+        "RETRY_LIMITS = {'short': 3, 'long': 9}\n\n\n"
+        "class Settings:\n    timeout_seconds: int = 30\n    endpoint_url: str = 'x'\n\n"
+        "    def load(self):\n        value = os.environ['A']\n        return value\n\n\n"
+        "# only a comment that nobody needs to find\n\n"
+        "def run():\n    result = Settings().load()\n    return result\n\n\n"
+        "register_everything(run, retries=5)\n"
+    )
+    chunks = _ast_chunks(tmp_path, "a.py", "python", source)
+    code = [c for c in chunks if c.kind == "code"]
+    assert [c.content.strip().splitlines()[0] for c in code] == [
+        "RETRY_LIMITS = {'short': 3, 'long': 9}",
+        "register_everything(run, retries=5)",
+    ]
+    lines = source.splitlines()
+    for chunk in code:
+        assert chunk.content.splitlines() == lines[chunk.start_line - 1 : chunk.end_line]
+    assert "timeout_seconds" in code[0].content
+    assert not any("first_name" in c.content for c in code)
+
+
+def test_code_inside_anonymous_callbacks_is_indexed_in_small_pieces(tmp_path: Path) -> None:
+    body = "".join(
+        f"  $scope.action{i} = function() {{\n    save(order{i});\n  }};\n\n" for i in range(200)
+    )
+    source = f"app.controller('X', function($scope) {{\n{body}}});\nfunction named() {{\n  go();\n}}\n"
+    code = [c for c in _ast_chunks(tmp_path, "x.js", "javascript", source) if c.kind == "code"]
+    assert len(code) > 3
+    assert max(len(c.content) for c in code) <= 3_000
+    text = "".join(c.content for c in code)
+    assert all(f"save(order{i})" in text for i in range(200))
