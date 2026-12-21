@@ -9,7 +9,9 @@ WorkingDirectory=/home/ubuntu/embed-server
 Environment=LD_LIBRARY_PATH=/home/ubuntu/embed-server/cuda-libs
 ExecStart=/home/ubuntu/embed-server/.venv/bin/python server.py \
     --onnx model.onnx --tokenizer tokenizer.json \
-    --model-name jinaai/jina-embeddings-v2-base-code-fp32 --host 0.0.0.0
+    --model-name jinaai/jina-embeddings-v2-base-code-fp32 --host 0.0.0.0 --vram-mb 2600 \
+    --rerank-onnx reranker/model.onnx --rerank-tokenizer reranker/tokenizer.json \
+    --rerank-model-name jinaai/jina-reranker-v1-turbo-en
 Restart=always
 RestartSec=10
 NoNewPrivileges=yes

@@ -224,6 +224,7 @@ def test_configuration_catalog_exposes_options_schemas_and_toggle_impacts() -> N
         "cross-encoder",
         "llm",
         "noop",
+        "remote",
     ]
     cross_encoder = next(adapter for adapter in rerankers if adapter["name"] == "cross-encoder")
     batch_size = cross_encoder["schema"]["properties"]["batch_size"]
@@ -904,12 +905,14 @@ def test_frontend_config_schema_route_is_local_and_describes_adapters() -> None:
             "cross-encoder",
             "llm",
             "noop",
+            "remote",
         ]
         assert [adapter["name"] for adapter in payload["subadapter_catalog"]["reranker"]] == [
             "code-aware",
             "cross-encoder",
             "llm",
             "noop",
+            "remote",
         ]
     finally:
         mcp._session_manager = None

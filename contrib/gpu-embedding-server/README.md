@@ -6,7 +6,9 @@ stropha's `remote` embedder. It needs only `onnxruntime-gpu`, `tokenizers` and
 
 - `POST /v1/embeddings`: OpenAI request shape, base64 float32 vectors. A request
   for a model other than the one loaded gets a 409.
-- `GET /health`: model name and dimension.
+- `POST /v1/rerank`: scores `documents` against `query`, for stropha's `remote`
+  reranker. Only with `--rerank-onnx`, `--rerank-tokenizer`, `--rerank-model-name`.
+- `GET /health`: model names and dimension.
 
 It refuses to start without the CUDA provider instead of falling back to the CPU.
 
@@ -24,7 +26,10 @@ on a GTX 970: Python 3.12, `onnxruntime-gpu==1.19.2`, `numpy==1.26.4`,
    `jinaai/jina-embeddings-v2-base-code`, file `onnx/model.onnx`).
 2. Link the NVIDIA libraries into `~/embed-server/cuda-libs`:
    `ln -s "$PWD"/.venv/lib/python3.12/site-packages/nvidia/*/lib/*.so* cuda-libs/`
-3. Install `stropha-embed.service` in `/etc/systemd/system` (adjust the user and
+3. For the reranker, copy `onnx/model.onnx` and `tokenizer.json` of
+   `jinaai/jina-reranker-v1-turbo-en` into `~/embed-server/reranker`, or remove the
+   `--rerank-*` options from the unit. Both models fit in 4 GB.
+4. Install `stropha-embed.service` in `/etc/systemd/system` (adjust the user and
    paths) and run `systemctl enable --now stropha-embed`.
 
 Then point `~/.stropha/config.yaml` at it:
@@ -36,6 +41,14 @@ pipeline:
     config:
       url: http://<host>:9742
       model: jinaai/jina-embeddings-v2-base-code-fp32
+  retrieval:
+    adapter: hybrid-rrf
+    config:
+      reranker:
+        adapter: remote
+        config:
+          url: http://<host>:9742
 ```
 
-If the server is unreachable, the adapter runs the same weights on the local CPU.
+If the server is unreachable, the embedder runs the same weights on the local CPU
+and the reranker leaves the retrieval order as it is.
