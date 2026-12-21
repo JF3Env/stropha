@@ -227,12 +227,47 @@ def resolve_symbol_to_node(
 
 
 _NOT_CODE = ("markdown", "json", "yaml", "toml", "text", "xml", "html", "css", "properties")
-_DEFINITION = re.compile(r"\b(def|func|fun|fn|function|sub|class)\s+$")
+# Words that may stand right before a call; any other word there is a type or a
+# modifier, so the name is being declared: "def x(", "public static Foo<T> x(".
+_BEFORE_CALL = frozenset(
+    ["return", "new", "await", "throw", "yield", "else", "case", "in", "of", "and", "or", "not", "if", "do", "assert", "raise", "go", "defer", "delete", "typeof", "echo", "print", "when", "unless", "then", "elif", "while", "until", "from", "with", "match", "default", "for", "is", "as", "except", "catch", "select", "where", "del"]
+)
+_TYPE_THEN_NAME = re.compile(r"^[\s\w.$@<>,?\[\]&*]*?(\w+)(?:<[^()=]*>)?[\[\]*&?]*\s+[*&#]*$")
+_GO_METHOD = re.compile(r"\bfunc\s+\([^()]*\)\s+$")
+# "foo(a, b) {" at the start of a line declares a method in JS, TS and PHP classes.
+_METHOD_BODY = re.compile(r"^\s*\w+\([^()]*\)\s*(?::[^=;]*)?\{\s*$")
+
+
+_LANGUAGE_FAMILIES = (
+    {"java", "kt", "kts", "scala", "groovy"},
+    {"js", "jsx", "mjs", "cjs", "ts", "tsx", "vue", "svelte"},
+    {"c", "h", "cc", "cpp", "cxx", "hh", "hpp", "m", "mm"},
+)
+
+
+def _may_call(path: str, defined_in: set[str]) -> bool:
+    """False when no definition is in a language that ``path`` can call."""
+    caller = path.rpartition(".")[2].lower()
+    return not defined_in or any(
+        caller == callee or any({caller, callee} <= family for family in _LANGUAGE_FAMILIES)
+        for callee in defined_in
+    )
 
 
 def _path_matches(path: str, patterns: tuple[str, ...]) -> bool:
     # The leading slash lets "/tests/" match a top-level "tests/" folder.
     return not patterns or any(p.lower() in f"/{path.lower()}" for p in patterns)
+
+
+def _declares(line: str, start: int) -> bool:
+    """True when the name at ``start`` is being defined, not called."""
+    before = line[:start]
+    if not before.strip():
+        return _METHOD_BODY.match(line) is not None
+    if re.search(r"\bfunction\s*\*?\s*$", before) or _GO_METHOD.search(before):
+        return True
+    words = _TYPE_THEN_NAME.match(before)
+    return words is not None and words[1] not in _BEFORE_CALL
 
 
 def _text_call_sites(
@@ -256,21 +291,33 @@ def _text_call_sites(
     repo_args: tuple[int, ...] = (repo_id,) if repo_id is not None else ()
     rows = storage._conn.execute(
         "SELECT rel_path, symbol, start_line, end_line, content FROM chunks "
-        f"WHERE content LIKE ? ESCAPE '\\'{repo_clause} "
+        f"WHERE (content LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\'){repo_clause} "
         f"AND language NOT IN ({','.join('?' * len(_NOT_CODE))}) "
         "ORDER BY rel_path, end_line - start_line LIMIT 2000",
-        (f"%{_like(name)}(%", *repo_args, *_NOT_CODE),
+        (f"%{_like(name)}(%", f"%{_like(name)}%>(%", *repo_args, *_NOT_CODE),
     ).fetchall()
-    call = re.compile(rf"(?<!\w){re.escape(name)}\(")
+    # The optional part is a list of type arguments: new Foo<>(), parse::<T>().
+    call = re.compile(rf"(?<!\w){re.escape(name)}(?:(?:::)?<[^()]*>)?\(")
+    defined_in = {
+        row["source_file"].rpartition(".")[2].lower()
+        for row in storage._conn.execute(
+            f"SELECT DISTINCT source_file FROM graph_nodes WHERE label IN (?, ?, ?){repo_clause} "
+            "AND file_type = 'code'",
+            (name, f"{name}()", f".{name}()", *repo_args),
+        ).fetchall()
+        if row["source_file"]
+    }
     sites: list[dict[str, Any]] = []
     reported = set(known_paths)
     for row in rows:
         path = row["rel_path"]
         if path in reported or not _path_matches(path, path_patterns):
             continue
+        if not _may_call(path, defined_in):
+            continue
         for offset, line in enumerate(row["content"].splitlines()):
             match = call.search(line)
-            if match is None or _DEFINITION.search(line[: match.start()]):
+            if match is None or _declares(line, match.start()):
                 continue
             reported.add(path)
             sites.append(
