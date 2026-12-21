@@ -390,6 +390,45 @@ def store(pg_dsn: str) -> Iterator[PostgresStorage]:
     st.close()
 
 
+def test_health_check_and_writes_coexist_with_reads_of_other_sessions(
+    store: PostgresStorage,
+) -> None:
+    """Every MCP call pings the shared connection while other sessions read on it.
+
+    An unguarded rollback or commit inside another thread's ``transaction()``
+    fails with "Explicit rollback() forbidden within a Transaction context".
+    """
+    repo_id = _seed(store)
+
+    def read(_: int) -> None:
+        store.lookup_repo_id("local:/tmp/demo")
+        store.stats()
+
+    def ping(_: int) -> None:
+        store.ensure_connected()
+
+    def write(i: int) -> None:
+        store.remember(repo_id=repo_id, kind="fact", key=f"k{i}", value="v")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(fn, i) for i in range(60) for fn in (read, ping)]
+        for i in range(60):
+            write(i)
+        for future in futures:
+            future.result()
+    saved = store.recall(repo_id=repo_id, limit=100)
+    for record in saved:  # the database is shared by the whole module
+        store.forget(repo_id=repo_id, kind=record.kind, key=record.key)
+    assert len(saved) == 60
+
+
+def test_health_check_clears_a_failed_transaction(store: PostgresStorage) -> None:
+    with pytest.raises(psycopg.Error):
+        store._raw.execute("SELECT * FROM no_such_table;")
+    store.ensure_connected()
+    assert store._raw.execute("SELECT 1 AS one;").fetchone()["one"] == 1
+
+
 def _seed(st: PostgresStorage) -> int:
     repo_id = st.register_repo(
         RepoIdentity(
