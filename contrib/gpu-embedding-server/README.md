@@ -52,3 +52,12 @@ pipeline:
 
 If the server is unreachable, the embedder runs the same weights on the local CPU
 and the reranker leaves the retrieval order as it is.
+
+## Search while indexing
+
+The GPU is handed out one batch at a time. Requests of up to four texts (search
+queries) and reranking go before indexing batches, and reranking keeps the GPU
+until it is done. Under a full indexing load this took query embedding from
+2.7 s to 0.25 s and reranking p95 from 0.99 s to 0.68 s, for 11% fewer indexing
+batches per minute (8-block ABBA).
+

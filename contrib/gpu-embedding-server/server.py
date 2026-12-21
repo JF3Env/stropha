@@ -16,6 +16,7 @@ import base64
 import json
 import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
@@ -25,6 +26,41 @@ from tokenizers import Tokenizer
 MAX_BODY = 64 * 1024 * 1024
 MAX_INPUTS = 512
 MAX_RERANK_DOCUMENTS = 64
+
+
+class GpuTurns:
+    """Hand the GPU out one batch at a time, small requests first.
+
+    A query waits for the batch that is running, not for a whole indexing
+    request of many batches, so search stays fast while a repository indexes.
+    """
+
+    def __init__(self) -> None:
+        self._free = threading.Condition()
+        self._busy = False
+        self._urgent = 0
+
+    @contextmanager
+    def turn(self, urgent: bool) -> Iterator[None]:
+        with self._free:
+            self._urgent += urgent
+            try:
+                while self._busy or (not urgent and self._urgent):
+                    self._free.wait()
+            finally:
+                self._urgent -= urgent
+            self._busy = True
+        try:
+            yield
+        finally:
+            with self._free:
+                self._busy = False
+                self._free.notify_all()
+
+
+# Requests this small come from a search, not from indexing.
+URGENT_INPUTS = 4
+TURNS = GpuTurns()
 
 
 def cuda_session(onnx: str, vram_mb: int) -> ort.InferenceSession:
@@ -43,20 +79,19 @@ class Model:
         self.tokenizer.no_padding()
         self.pad = self.tokenizer.token_to_id("<pad>") or 0
         self.batch = batch
-        self.lock = threading.Lock()
         self.dim = self.embed(["probe"]).shape[1]
 
     def embed(self, texts: list[str]) -> np.ndarray:
         ids = [e.ids for e in self.tokenizer.encode_batch(texts)]
         out: list[np.ndarray | None] = [None] * len(ids)
-        with self.lock:
-            for part, feed in padded_batches(ids, self.batch, self.pad):
-                mask = feed["attention_mask"]
+        for part, feed in padded_batches(ids, self.batch, self.pad):
+            with TURNS.turn(urgent=len(texts) <= URGENT_INPUTS):
                 hidden = self.session.run(["last_hidden_state"], feed)[0]
-                pooled = (hidden * mask[..., None]).sum(1) / mask.sum(1, keepdims=True)
-                pooled /= np.linalg.norm(pooled, axis=1, keepdims=True)
-                for row, i in enumerate(part):
-                    out[i] = pooled[row]
+            mask = feed["attention_mask"]
+            pooled = (hidden * mask[..., None]).sum(1) / mask.sum(1, keepdims=True)
+            pooled /= np.linalg.norm(pooled, axis=1, keepdims=True)
+            for row, i in enumerate(part):
+                out[i] = pooled[row]
         return np.asarray(out, dtype="<f4")
 
 
@@ -68,13 +103,13 @@ class Reranker:
         self.tokenizer.no_padding()
         self.pad = self.tokenizer.token_to_id("<pad>") or 0
         self.batch = batch
-        self.lock = threading.Lock()
         self.score("probe", ["probe"])
 
     def score(self, query: str, documents: list[str]) -> list[float]:
         ids = [e.ids for e in self.tokenizer.encode_batch([(query, d) for d in documents])]
         out = [0.0] * len(ids)
-        with self.lock:
+        # Reranking runs inside a search: it goes first and keeps the GPU until done.
+        with TURNS.turn(urgent=True):
             for part, feed in padded_batches(ids, self.batch, self.pad):
                 logits = self.session.run(None, feed)[0].reshape(-1)
                 for row, i in enumerate(part):
