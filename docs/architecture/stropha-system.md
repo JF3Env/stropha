@@ -510,6 +510,12 @@ Modelos top em 2026:
 
 **Cuidado com latência**: rerank é cross-encoder (encode query+doc juntos por par). Para 50 candidatos, são 50 forward passes. Sempre rerankar em batch via API.
 
+**Adapter `remote`** (opcional, 100% local): pontua o melhor trecho de até 20 arquivos com
+`jina-reranker-v1-turbo-en` em uma GPU da rede privada (`contrib/gpu-embedding-server`) e
+funde o rank do modelo com o da busca. Medido em 203 perguntas reservadas: recall@10 de
+0,560 para 0,590 (p=0,002), por cerca de 80 ms a mais em uma GTX 970. Se o servidor falhar,
+a ordem da busca é mantida e novas tentativas esperam 30 s.
+
 ### 6.3 Query understanding
 
 Querys cruas raramente são ótimas. Pré-processar:
