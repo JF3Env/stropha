@@ -940,6 +940,12 @@ de `… line N:`, as linhas que melhor casam com a pergunta (`retrieval/snippets
 do começo do chunk. Em 294 títulos de commit, o trecho passou a mostrar uma linha alterada
 pelo commit em 48% dos casos, contra 44% (12 melhores, 1 pior, p=0,003), com menos texto.
 
+`get_symbol` procura primeiro um chunk com o nome pedido (`retrieval/symbols.py`). Se não
+houver, procura no texto a linha que declara o nome (`kind=declaration`: constantes, campos,
+tipos) e, na falta dela, onde ele é usado (`kind=usage`). Contra a árvore sintática, com 400
+nomes, a definição certa aparece em 95% dos casos, contra 44% antes, e nenhum caso piorou.
+`search_code` e `get_symbol` dão erro explicado quando o projeto não está no índice.
+
 As ferramentas de grafo (`find_callers`, `find_related`, `find_tests_for`,
 `get_community`, `blast_radius_tool`) mostram a primeira linha de cada símbolo e a
 faixa de linhas, sem o trecho de 400 caracteres nem identificadores internos; nós que

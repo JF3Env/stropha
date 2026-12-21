@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from .errors import ObservationError
 from .server_models import FacetCounts, SearchResponse, SearchResult
 from .server_runtime import AppContext
 
@@ -106,9 +107,12 @@ def search_code_impl(
                     else resolve_target_repo_id_fn(app)
                 )
                 if repo_id is None:
+                    # An empty answer would tell the agent that nothing matches.
                     log.warning("mcp.search_code.repo_not_resolved")
-                    return SearchResponse(
-                        results=[], total_candidates=0, query=query, facets=None
+                    target = f"{repo_url!r}" if repo_url else "The current project"
+                    raise ObservationError(
+                        f"{target} is not in the index, so nothing was searched. Search the files "
+                        "directly, or pass include_other_repos=True to search the other projects."
                     )
             search_kwargs: dict[str, Any] = {
                 "top_k": fetch_k,

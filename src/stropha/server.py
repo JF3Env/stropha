@@ -1578,7 +1578,8 @@ def smart_search_tool(
         "Faster and more precise than search_code — direct symbol lookup. "
         "Use for: 'where is UserService defined', 'find the createUser method'. "
         "Accepts: simple names ('FsrsCalculator'), qualified names ('StudyService.submitAnswer'), "
-        "or partial matches ('submitAnswer'). "
+        "or partial matches ('submitAnswer'). Also finds constants, fields and type aliases "
+        "(kind='declaration'); kind='usage' means it is only used here, not defined. "
         "Defaults to the current repository; include_other_repos=True broadens the lookup. "
         "Returns file path, line numbers, and code snippet for each match."
     ),
@@ -1595,8 +1596,18 @@ def get_symbol(
     app = _ctx(ctx)
     repo_id = None if include_other_repos else _resolve_target_repo_id(app)
     if repo_id is None and not include_other_repos:
-        return []
-    return get_symbol_impl(symbol, limit, app, to_result=_to_slim_result, repo_id=repo_id)
+        raise ObservationError(
+            "The current project is not in the index, so its symbols are unknown. Search the "
+            "files directly, or pass include_other_repos=True to look in the other projects."
+        )
+    hits = get_symbol_impl(symbol, limit, app, to_result=_to_slim_result, repo_id=repo_id)
+    if not hits:
+        raise ObservationError(
+            f"{symbol!r} does not appear in the indexed code of "
+            f"{'any' if include_other_repos else 'the current'} repository. Check the spelling, "
+            "or describe what it does with search_code."
+        )
+    return hits
 
 
 @mcp.tool(
