@@ -50,6 +50,11 @@ writer thread.
 claude mcp add --scope user --transport http stropha_rag http://127.0.0.1:9741/mcp
 ```
 
+Claude Code defers MCP tools and shows the model only their names. The daemon marks
+`search_code`, `get_symbol`, and `find_callers` with `anthropic/alwaysLoad`
+(`ALWAYS_LOADED_TOOLS`), because otherwise the model keeps to Grep and never calls
+stropha. The remaining tools stay deferred and cost no context until searched for.
+
 ### Claude, Cursor, And Similar Clients
 
 Use the configuration location documented by the client and point its remote

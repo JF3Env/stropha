@@ -85,6 +85,10 @@ MCP_TOOL_MANIFEST: tuple[ToolManifestEntry, ...] = (
     ToolManifestEntry("working_set_tool", "standard"),
 )
 
+# Claude Code lists MCP tools by name only until the model searches for them, and
+# models then keep to Grep. These entry points stay visible from the first turn.
+ALWAYS_LOADED_TOOLS = frozenset({"search_code", "get_symbol", "find_callers"})
+
 _manifest_by_name = {entry.name: entry for entry in MCP_TOOL_MANIFEST}
 if len(_manifest_by_name) != len(MCP_TOOL_MANIFEST):
     raise ConfigError("MCP tool manifest contains duplicate names")
@@ -112,6 +116,7 @@ def profile_allows_tool(profile: McpProfile, name: str) -> bool:
 
 
 __all__ = [
+    "ALWAYS_LOADED_TOOLS",
     "MCP_TOOL_MANIFEST",
     "MCP_TOOL_MANIFEST_BY_NAME",
     "ToolManifestEntry",
