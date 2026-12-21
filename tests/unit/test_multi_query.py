@@ -125,7 +125,7 @@ def test_selective_policy_expands_only_broad_conceptual_queries() -> None:
     with patch("stropha.inference.generate") as generate:
         symbol = expand_query("UserService", force_enabled=True, min_terms=1)
         structural = expand_query(
-            "who calls the authentication request handler middleware",
+            "who calls authenticate",
             force_enabled=True,
             min_terms=1,
         )
