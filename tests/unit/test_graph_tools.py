@@ -658,3 +658,71 @@ def test_trace_feature_breaks_cycles(tmp_path: Path, storage: Storage) -> None:
     for path in result["paths"]:
         ids = [n["node_id"] for n in path["chain"]]
         assert len(ids) == len(set(ids))
+
+
+# --------------------------------------------------------------------------- names and text call sites
+
+
+def _file_chunk(storage: Storage, path: str, symbol: str, content: str, language: str) -> None:
+    storage.upsert_chunk(
+        Chunk(
+            chunk_id=f"{path}:{symbol}",
+            rel_path=path,
+            language=language,
+            kind="function",
+            symbol=symbol,
+            parent_chunk_id=None,
+            start_line=10,
+            end_line=10 + content.count("\n"),
+            content=content,
+            content_hash=f"hash-{path}-{symbol}",
+        ),
+        [0.0] * 4,
+        "stub",
+        4,
+    )
+
+
+def _seed_same_names(storage: Storage, tmp_path: Path) -> None:
+    calls = {"relation": "calls", "confidence": "EXTRACTED"}
+    _seed_graph(
+        storage, tmp_path / "graphify-out" / "graph.json",
+        nodes=[
+            {"id": "cases_yaml_reconnect", "label": "reconnect", "source_file": "cases.yaml"},
+            {"id": "db_pool_reconnect", "label": ".reconnect()", "source_file": "src/db.py"},
+            {"id": "ui_socket_reconnect", "label": ".reconnect()", "source_file": "src/ui.py"},
+            {"id": "caller", "label": "start()", "source_file": "src/main.py"},
+        ],
+        edges=[{"source": "caller", "target": "db_pool_reconnect", **calls}],
+    )
+
+
+def test_resolve_prefers_the_called_function_over_a_same_named_data_node(
+    tmp_path: Path, storage: Storage
+) -> None:
+    _seed_same_names(storage, tmp_path)
+    assert resolve_symbol_to_node(storage, "reconnect") == "db_pool_reconnect"
+    assert resolve_symbol_to_node(storage, "Socket.reconnect") == "ui_socket_reconnect"
+
+
+def test_callers_and_tests_missing_from_the_graph_come_from_indexed_text(
+    tmp_path: Path, storage: Storage
+) -> None:
+    _seed_same_names(storage, tmp_path)
+    _file_chunk(storage, "src/main.py", "start", "def start():\n    pool.reconnect()", "python")
+    _file_chunk(storage, "src/watch.py", "tick", "def tick():\n    pool.reconnect()", "python")
+    _file_chunk(storage, "src/db.py", "Pool", "    def reconnect(self):\n        pass", "python")
+    _file_chunk(storage, "src/near.py", "x", "force_reconnect()\nreconnects(1)", "python")
+    _file_chunk(storage, "docs/db.md", "Pool", "call `reconnect()` first", "markdown")
+    _file_chunk(storage, "tests/check.py", "case", "def case():\n    p.reconnect()", "python")
+
+    callers = find_callers(storage, "reconnect")
+    assert [c["source_file"] for c in callers["callers"]] == ["src/main.py"]
+    assert [(s["path"], s["line"], s["in_symbol"]) for s in callers["text_call_sites"]] == [
+        ("src/watch.py", 11, "tick"),
+        ("tests/check.py", 11, "case"),
+    ]
+    from stropha.retrieval.graph import find_tests_for
+
+    tests = find_tests_for(storage, "reconnect")
+    assert [s["path"] for s in tests["text_call_sites"]] == ["tests/check.py"]

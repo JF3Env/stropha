@@ -21,12 +21,14 @@ tool layer).
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
-from ..pipeline.base import StageHealth
 from ..retrieval.query_router import RoutedQuery
+
+if TYPE_CHECKING:
+    from ..pipeline.base import StageHealth
 
 
 @runtime_checkable

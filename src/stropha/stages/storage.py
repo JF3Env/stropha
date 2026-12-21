@@ -19,18 +19,20 @@ must depend only on the protocol surface listed above.
 from __future__ import annotations
 
 from types import TracebackType
-from typing import Any, Protocol, TypedDict, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, TypedDict, runtime_checkable
 
 from pydantic import BaseModel
 
 from ..ingest.git_meta import RepoIdentity
 from ..models import Chunk, RepoStats, SearchHit, StoredFileMeta
-from ..pipeline.base import StageHealth
 from ..secondary_embeddings import (
     SECONDARY_EMBEDDING_DIM,
     SecondaryEmbeddingChunk,
     SecondaryEmbeddingVector,
 )
+
+if TYPE_CHECKING:
+    from ..pipeline.base import StageHealth
 
 
 class FileSnapshotChunkWrite(TypedDict):
