@@ -1820,14 +1820,16 @@ def remember(
 
 @mcp.tool(
     title="Recall project-scoped facts",
+    # Saying when to call it (facts that are not in the code) beat the old WIN-223
+    # wording in an agent ABBA: memory answers 0.667 -> 0.733 on 37% fewer tokens,
+    # file search unchanged (0.651 vs 0.654 on 60 tasks).
     description=(
-        "WIN-223 — read long-term notes about THIS repo that the agent "
-        "(or a previous session) curated via remember(). Pass ``query`` "
-        "with a few words to get the notes about a topic, best match "
-        "first. Filter by ``kind`` for one category (e.g. all decisions) "
-        "or by ``key`` for one entry. No filters returns the most "
-        "recently updated entries, with long values shortened. Expired "
-        "entries are hidden unless include_expired=True."
+        "Read notes that earlier sessions saved about this project with remember(): "
+        "decisions, constraints, runbooks, versions, ticket numbers, branch names, "
+        "how to run things. Facts like these are often not in the code, so call "
+        "recall(query='a few words') before searching code for them. Filter by kind "
+        "(e.g. 'decision') or key; no filters lists the newest notes, long values "
+        "shortened. Expired notes are hidden unless include_expired=True."
     ),
 )
 @traced("recall")
@@ -2192,12 +2194,11 @@ def record_episode(
 @mcp.tool(
     title="Recall task episodes",
     description=(
-        "WIN-225 — fetch past episodes for THIS repo. Pass ``query`` "
-        "to find episodes by phrase or, failing that, by their words; "
-        "omit it for the most-recent episodes "
-        "across all topics. ``since`` (ISO timestamp) filters to "
-        "episodes created on/after that time, useful for 'what did I "
-        "do this week?'. ``limit`` clamps at 200."
+        "Find what earlier sessions did in this project: work episodes with a title, "
+        "summary, and the files and symbols touched. Use it for 'what was done about "
+        "X', 'which command/test/port was used', 'what happened last week'. query "
+        "matches a phrase, then words; since (ISO time) limits by date; limit caps "
+        "at 200."
     ),
 )
 @traced("recall_episodes")
