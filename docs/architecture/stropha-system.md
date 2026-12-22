@@ -852,9 +852,9 @@ divergirem.
 
 | Perfil | Escopo |
 |---|---|
-| `core` | 13 tools de seleção de repositório, orientação, busca, símbolos, grafo, contexto e saúde do índice |
-| `standard` | 40 tools: `core` mais observações efêmeras, instruções salvas por escopo, montagem de contexto do agente, ergonomia de sessão, investigações compostas e inteligência de mudança |
-| `full` | 55 tools: `standard` mais memória, scratchpad, episódios, feedback, cache e diagnóstico de runtime |
+| `core` | 17 tools de seleção de repositório, orientação, busca, símbolos, grafo, memória do projeto, contexto e saúde do índice |
+| `standard` | 44 tools: `core` mais observações efêmeras, instruções salvas por escopo, montagem de contexto do agente, ergonomia de sessão, investigações compostas e inteligência de mudança |
+| `full` | 55 tools: `standard` mais `forget`, scratchpad, feedback, cache e diagnóstico de runtime |
 
 Os perfis são aninhados (`core` ⊂ `standard` ⊂ `full`) e `full` é o default de
 compatibilidade. `capabilities` pertence a `core`, portanto está sempre visível,

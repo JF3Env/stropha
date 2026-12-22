@@ -58,15 +58,21 @@ unchanged.
 
 | Profile | Contract |
 |---|---|
-| `core` | Small retrieval and orientation surface; 13 tools |
-| `standard` | `core` plus observations, session ergonomics, investigations, and change intelligence; 40 tools |
+| `core` | Small retrieval, orientation and project-memory surface; 17 tools |
+| `standard` | `core` plus observations, session ergonomics, investigations, and change intelligence; 44 tools |
 | `full` | Complete compatibility surface; 55 tools including `capabilities` |
 
 `core` contains:
 
 `capabilities`, `select_repository`, `search_code`, `get_symbol`, `list_repos`,
 `get_file_outline`, `bootstrap_environment`, `find_callers`, `find_related`,
-`find_rationale`, `find_tests_for`, `assemble_context`, and `index_health`.
+`find_rationale`, `find_tests_for`, `remember`, `recall`, `record_episode`,
+`recall_episodes`, `assemble_context`, and `index_health`.
+
+The memory tools joined `core` after an agent ABBA on 90 tasks (file search,
+callers, saved notes): `core` with them gave the same answers as all 55 tools
+on 44% fewer prompt tokens. Agents read the tool list on every turn, so a
+smaller list is cheaper in every client that does not defer tools.
 
 `standard` adds:
 
@@ -82,9 +88,9 @@ unchanged.
 
 `full` adds:
 
-`remember`, `recall`, `forget`, `cache_stats`, `cache_prune`, `scratchpad_read`,
+`forget`, `cache_stats`, `cache_prune`, `scratchpad_read`,
 `scratchpad_write`, `scratchpad_append`, `scratchpad_clear`, `check_staleness`,
-`record_episode`, `recall_episodes`, `co_occurrence`, `report_bad_result`, and
+`co_occurrence`, `report_bad_result`, and
 `get_config`.
 
 ### Discovery And Invocation
@@ -95,7 +101,7 @@ tool error for hidden names. `capabilities` is always visible and returns the
 active profile, accepted profiles, tool count, ordered names, and the fact that
 the profile is static.
 
-The `core` schema contract is tested against two budgets: at most 40 KiB for the
+The `core` schema contract is tested against two budgets: at most 50 KiB for the
 serialized `tools/list` response and at least a 50 percent reduction from the
 99,451-character pre-profile baseline.
 

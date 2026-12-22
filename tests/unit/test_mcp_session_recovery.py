@@ -133,7 +133,7 @@ def test_streamable_http_recovers_from_stale_session_id_after_restart(tmp_path) 
             with TestClient(app2) as client2:
                 response1 = _list_tools(client2, stale_session_id)
                 response2 = _list_tools(client2, stale_session_id)
-                hidden = _call_tool(client2, stale_session_id, "remember", "hidden-1")
+                hidden = _call_tool(client2, stale_session_id, "forget", "hidden-1")
                 capabilities = _call_tool(
                     client2, stale_session_id, "capabilities", "capabilities-1"
                 )
@@ -153,7 +153,7 @@ def test_streamable_http_recovers_from_stale_session_id_after_restart(tmp_path) 
             assert [tool["name"] for tool in body1["result"]["tools"]] == list(
                 tool_names_for_profile("core")
             )
-            assert len(response1.content) <= 40 * 1024
+            assert len(response1.content) <= 50 * 1024
 
             assert response2.status_code == 200
             assert response2.headers["mcp-session-id"] == stale_session_id

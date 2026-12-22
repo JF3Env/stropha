@@ -80,11 +80,12 @@ The active MCP `tools/list` response is the authoritative live inventory. The
 canonical full inventory and minimum profile for each tool are declared in
 `src/stropha/server_tool_manifest.py`. Profiles are nested:
 
-- **core (13 tools):** `capabilities`, `select_repository`, `search_code`,
+- **core (17 tools):** `capabilities`, `select_repository`, `search_code`,
   `get_symbol`, `list_repos`, `get_file_outline`, `bootstrap_environment`,
   `find_callers`, `find_related`, `find_rationale`, `find_tests_for`,
+  `remember`, `recall`, `record_episode`, `recall_episodes`,
   `assemble_context`, and `index_health`.
-- **standard (40 tools):** core plus `observe_agent_state`,
+- **standard (44 tools):** core plus `observe_agent_state`,
   `record_runtime_artifact`, `resolve_agent_instructions`, `reset_dedup`,
   `pin_chunks`, `unpin_chunks`,
   `list_pins`, `smart_search_tool`, `expand_chunk`, `expand_chunks`,
@@ -94,10 +95,10 @@ canonical full inventory and minimum profile for each tool are declared in
   `blast_radius_tool`, `assert_snippet_freshness_tool`, `test_impact_tool`,
   `audit_citations_tool`, `spec_consistency_tool`, `contract_tests_tool`, and
   `working_set_tool`.
-- **full (55 tools):** standard plus `remember`, `recall`, `forget`,
+- **full (55 tools):** standard plus `forget`,
   `cache_stats`, `cache_prune`, `scratchpad_read`, `scratchpad_write`,
-  `scratchpad_append`, `scratchpad_clear`, `check_staleness`, `record_episode`,
-  `recall_episodes`, `co_occurrence`, `report_bad_result`, and `get_config`.
+  `scratchpad_append`, `scratchpad_clear`, `check_staleness`,
+  `co_occurrence`, `report_bad_result`, and `get_config`.
 
 `full` is the compatibility default. Profiles filter tools only; resources and
 prompts are unchanged. `capabilities` is always visible and reports the active
