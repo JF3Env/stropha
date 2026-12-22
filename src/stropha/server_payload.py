@@ -149,6 +149,29 @@ _SLIMMERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
 }
 
 
+# Tools that take the ids a search answer carries. With none of them visible
+# (the core profile), the ids are 64-character noise in the agent's context.
+CHUNK_ID_TOOLS = frozenset({"expand_chunk", "expand_chunks", "pin_chunks", "unpin_chunks"})
+TRACE_ID_TOOLS = frozenset({"report_bad_result"})
+_QUIET_SEARCH_DEFAULTS = {"spilled_count": 0, "truncated_oversize": False, "redacted_count": 0}
+
+
+def slim_search(payload: dict[str, Any], visible: frozenset[str]) -> dict[str, Any]:
+    """Drop ids no visible tool can use and counters that report nothing happened.
+
+    Agent ABBA, 90 tasks: answers 0.704 -> 0.776, prompt tokens -18%.
+    """
+    out = {k: v for k, v in payload.items() if _QUIET_SEARCH_DEFAULTS.get(k, ...) != v}
+    if not visible & CHUNK_ID_TOOLS:
+        out.pop("diversity_deferred_chunk_ids", None)
+        out["results"] = [
+            {k: v for k, v in hit.items() if k != "chunk_id"} for hit in out.get("results") or []
+        ]
+    if not visible & TRACE_ID_TOOLS:
+        out.pop("trace_id", None)
+    return out
+
+
 def _without_nulls(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: _without_nulls(item) for key, item in value.items() if item is not None}
@@ -157,11 +180,21 @@ def _without_nulls(value: Any) -> Any:
     return value
 
 
-def compact_output(output: Any, schema: dict[str, Any] | None, tool: str = "") -> Any:
-    """Slim one tool's answer, then drop nulls and indentation from a FastMCP ``(content, structured)`` pair."""
+def compact_output(
+    output: Any,
+    schema: dict[str, Any] | None,
+    tool: str = "",
+    visible: frozenset[str] | None = None,
+) -> Any:
+    """Slim one tool's answer, then drop nulls and indentation from a FastMCP ``(content, structured)`` pair.
+
+    ``visible`` names the tools of the active profile; ``None`` means all of them.
+    """
     if not (isinstance(output, tuple) and len(output) == 2 and isinstance(output[1], dict)):
         return output
     full = _SLIMMERS[tool](output[1]) if tool in _SLIMMERS else output[1]
+    if tool == "search_code" and visible is not None:
+        full = slim_search(full, visible)
     structured = _without_nulls(full)
     if schema is not None:
         try:

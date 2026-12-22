@@ -133,3 +133,34 @@ def test_outlines_leave_out_chunk_ids() -> None:
     }
     _, sent = compact_output(([], {"result": [entry]}), schema, "get_file_outline")
     assert sent == {"result": [{"kind": "method", "symbol": "A.b", "start_line": 3, "end_line": 9}]}
+
+
+def _search_answer() -> dict[str, object]:
+    hit = {"rank": 1, "path": "a.py", "snippet": "def a(): ...", "chunk_id": "sha256:" + "0" * 64}
+    return {
+        "results": [hit],
+        "total_candidates": 1,
+        "query": "a",
+        "spilled_count": 0,
+        "truncated_oversize": False,
+        "redacted_count": 2,
+        "diversity_deferred_chunk_ids": [],
+        "trace_id": "t1",
+    }
+
+
+def test_search_drops_ids_no_visible_tool_can_use() -> None:
+    _, out = compact_output(([], _search_answer()), None, "search_code", visible=frozenset())
+    assert "chunk_id" not in out["results"][0] and "trace_id" not in out
+    assert "diversity_deferred_chunk_ids" not in out
+    # Counters at their quiet default say nothing; a real count stays.
+    assert "spilled_count" not in out and "truncated_oversize" not in out
+    assert out["redacted_count"] == 2
+
+
+def test_search_keeps_ids_when_a_tool_takes_them() -> None:
+    visible = frozenset({"expand_chunk", "report_bad_result"})
+    _, out = compact_output(([], _search_answer()), None, "search_code", visible=visible)
+    assert out["results"][0]["chunk_id"].startswith("sha256:") and out["trace_id"] == "t1"
+    _, unscoped = compact_output(([], _search_answer()), None, "search_code")
+    assert unscoped["results"][0]["chunk_id"] and unscoped["spilled_count"] == 0
