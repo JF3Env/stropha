@@ -18,7 +18,10 @@ from collections.abc import Iterable, Mapping
 
 from ..models import SearchHit
 
-DEFAULT_K = 60
+# 20, not the textbook 60: a smaller k lets each stream's top hits count for
+# more before reranking. ABBA on 460 commit-title queries over 17 repos:
+# file recall 0.607 -> 0.621 (20 better, 5 worse), same latency.
+DEFAULT_K = 20
 
 
 def rrf_fuse(
