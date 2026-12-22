@@ -946,6 +946,12 @@ de `… line N:`, as linhas que melhor casam com a pergunta (`retrieval/snippets
 do começo do chunk. Em 294 títulos de commit, o trecho passou a mostrar uma linha alterada
 pelo commit em 48% dos casos, contra 44% (12 melhores, 1 pior, p=0,003), com menos texto.
 
+**Fusão RRF.** `DEFAULT_K` é 20 (era 60): com um k menor, os primeiros de cada busca pesam
+mais na lista que vai ao reranker. ABBA em 460 títulos de commit de 17 repositórios, com o
+reranker ligado: arquivos certos 0,607 → 0,621 (20 melhores, 5 piores, p=0,004), arquivo certo
+entre os resultados 0,743 → 0,758 (8/1), mesmo tempo. Na mesma bateria, mudar o número de
+candidatos do reranker (30 ou 100 em vez de 50) não ajudou.
+
 **index_health.** Sem argumentos, `index_health` verifica só o repositório da sessão e diz
 numa nota quantos outros estão indexados; `include_other_repos=true` verifica todos. O opencode
 sempre o chama sem argumentos, de dentro de um projeto, e recebia os 50 repositórios: a resposta

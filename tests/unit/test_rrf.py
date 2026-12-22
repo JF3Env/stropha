@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from stropha.models import RepoRef, SearchHit
-from stropha.retrieval.rrf import rrf_fuse, rrf_fuse_named
+from stropha.retrieval.rrf import DEFAULT_K, rrf_fuse, rrf_fuse_named
 
 
 def _hit(chunk_id: str, rank: int, repo: str | None = None) -> SearchHit:
@@ -126,9 +126,9 @@ class TestStreamsAttribution:
         )
         # `a` should outrank `b` because dense weight is 10x.
         assert fused[0].chunk_id == "a"
-        # And its dense contribution is 10/61 vs sparse 1/61.
+        # And its dense contribution is 10/(k+1) vs sparse 1/(k+1).
         assert fused[0].streams is not None
-        assert fused[0].streams["dense"] == pytest.approx(10 / 61)
+        assert fused[0].streams["dense"] == pytest.approx(10 / (DEFAULT_K + 1))
 
     def test_weights_length_mismatch_raises(self) -> None:
         dense = [_hit("a", 1)]
@@ -146,7 +146,7 @@ class TestStreamsAttribution:
         # Sparse weight defaulted to 1.0.
         b = next(h for h in fused if h.chunk_id == "b")
         assert b.streams is not None
-        assert b.streams["sparse"] == pytest.approx(1 / 61)
+        assert b.streams["sparse"] == pytest.approx(1 / (DEFAULT_K + 1))
 
     def test_repo_weights_multiply_query_weights_per_hit(self) -> None:
         fused = rrf_fuse_named(
@@ -160,8 +160,8 @@ class TestStreamsAttribution:
 
         assert fused[0].chunk_id == "repo-a-sparse"
         by_id = {hit.chunk_id: hit for hit in fused}
-        assert by_id["repo-a-dense"].streams == {"dense": pytest.approx(1 / 61)}
-        assert by_id["repo-a-sparse"].streams == {"sparse": pytest.approx(3 / 61)}
+        assert by_id["repo-a-dense"].streams == {"dense": pytest.approx(1 / (DEFAULT_K + 1))}
+        assert by_id["repo-a-sparse"].streams == {"sparse": pytest.approx(3 / (DEFAULT_K + 1))}
 
     def test_repo_weights_require_stream_names(self) -> None:
         with pytest.raises(ValueError, match="requires stream_names"):

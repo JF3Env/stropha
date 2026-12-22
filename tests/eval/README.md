@@ -56,7 +56,10 @@ Frozen v4 cohort SHA-256:
 
 V4 did not promote `rrf_k=40`. NDCG@10 improved from `0.8419` to `0.8451`
 (`+0.0032`) against the required `+0.02`; all other gates and verification
-steps passed. Production remains at `rrf_k=60`.
+steps passed. Production remained at `rrf_k=60` until 2026-12-22, when an ABBA
+on 460 unseen commit-title queries over 17 repositories (reranker on) moved it
+to `rrf_k=20`: file recall 0.607 -> 0.621 (20 queries better, 5 worse,
+p=0.004), right file in the results 0.743 -> 0.758 (8/1), same latency.
 
 The next unseen protocol freezes the three cells in
 `src/stropha/bench/phase4_quality_candidates_matrix.yaml`: the deployed
