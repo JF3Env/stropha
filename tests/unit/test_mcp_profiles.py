@@ -81,6 +81,10 @@ _CORE_TOOLS = {
     "get_symbol",
     "index_health",
     "list_repos",
+    "recall",
+    "recall_episodes",
+    "record_episode",
+    "remember",
     "search_code",
     "select_repository",
 }
@@ -199,7 +203,7 @@ def test_profiles_are_nested_and_full_preserves_compatibility_surface() -> None:
     assert surfaces["standard"] == _CORE_TOOLS | _STANDARD_ADDITIONAL_TOOLS
     assert surfaces["core"] < surfaces["standard"] < surfaces["full"]
     assert surfaces["full"] == _FULL_COMPATIBILITY_TOOLS | {"capabilities"}
-    assert len(surfaces["core"]) <= 14
+    assert len(surfaces["core"]) <= 17
 
 
 def test_core_tools_list_stays_within_context_budget() -> None:
@@ -219,7 +223,7 @@ def test_core_tools_list_stays_within_context_budget() -> None:
         separators=(",", ":"),
     )
 
-    assert len(payload.encode("utf-8")) <= 40 * 1024
+    assert len(payload.encode("utf-8")) <= 50 * 1024
     assert len(payload) <= 99_451 / 2
 
 
@@ -239,7 +243,7 @@ def test_hidden_tool_cannot_be_invoked_directly() -> None:
     mcp.set_tool_profile("core")
 
     with pytest.raises(ToolError, match="not available in MCP profile 'core'"):
-        asyncio.run(mcp.call_tool("remember", {}))
+        asyncio.run(mcp.call_tool("forget", {}))
 
 
 def test_every_registered_tool_has_a_structured_output_schema() -> None:

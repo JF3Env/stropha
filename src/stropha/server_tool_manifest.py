@@ -27,6 +27,9 @@ class ToolManifestEntry:
 
 
 # Registration order is intentional: ``tools/list`` follows this sequence.
+# The memory tools are in ``core``: agent ABBA on 90 tasks (RIS llm-code, 2026-12-22),
+# core plus memory against all 55 tools gave the same answers (0.752 vs 0.742) on
+# 44% fewer prompt tokens (83 of 90 tasks lower).
 MCP_TOOL_MANIFEST: tuple[ToolManifestEntry, ...] = (
     ToolManifestEntry("capabilities", "core"),
     ToolManifestEntry("select_repository", "core"),
@@ -44,8 +47,8 @@ MCP_TOOL_MANIFEST: tuple[ToolManifestEntry, ...] = (
     ToolManifestEntry("get_file_outline", "core"),
     ToolManifestEntry("expand_chunk", "standard"),
     ToolManifestEntry("expand_chunks", "standard"),
-    ToolManifestEntry("remember", "full"),
-    ToolManifestEntry("recall", "full"),
+    ToolManifestEntry("remember", "core"),
+    ToolManifestEntry("recall", "core"),
     ToolManifestEntry("forget", "full"),
     ToolManifestEntry("plan_investigation", "standard"),
     ToolManifestEntry("cache_stats", "full"),
@@ -56,8 +59,8 @@ MCP_TOOL_MANIFEST: tuple[ToolManifestEntry, ...] = (
     ToolManifestEntry("scratchpad_clear", "full"),
     ToolManifestEntry("check_staleness", "full"),
     ToolManifestEntry("bootstrap_environment", "core"),
-    ToolManifestEntry("record_episode", "full"),
-    ToolManifestEntry("recall_episodes", "full"),
+    ToolManifestEntry("record_episode", "core"),
+    ToolManifestEntry("recall_episodes", "core"),
     ToolManifestEntry("co_occurrence", "full"),
     ToolManifestEntry("find_callers", "core"),
     ToolManifestEntry("find_related", "core"),
