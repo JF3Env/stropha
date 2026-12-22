@@ -166,3 +166,18 @@ def test_build_index_watermark_empty_when_no_keys() -> None:
     assert build_index_watermark(st, set(), now_fn=_now) == []
     # falsy keys are ignored
     assert build_index_watermark(st, {None, ""}, now_fn=_now) == []
+
+
+def test_index_health_checks_only_the_current_repo() -> None:
+    st = _FakeStorage(
+        [_repo(), _repo(normalized_key="github.com/x/other")],
+        meta={"last_indexed_sha_1": "HEAD1", "last_indexed_sha_2": "OLD"},
+        ids={"github.com/x/repo": 1, "github.com/x/other": 2},
+    )
+    out = index_health_impl(_app(st), now_fn=_now, git_runner=_git(behind="3"), repo_id=1)
+    assert [r["repo"] for r in out["repos"]] == ["github.com/x/repo"]
+    assert any("1 other repo(s)" in n and "include_other_repos" in n for n in out["notes"])
+
+    everything = index_health_impl(_app(st), now_fn=_now, git_runner=_git(behind="3"))
+    assert len(everything["repos"]) == 2
+    assert not any("other repo" in n for n in everything["notes"])

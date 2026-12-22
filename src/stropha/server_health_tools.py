@@ -83,8 +83,13 @@ def index_health_impl(
     *,
     now_fn: Callable[[], datetime] | None = None,
     git_runner: GitRunner | None = None,
+    repo_id: int | None = None,
 ) -> dict[str, Any]:
-    """Per-repo freshness/coverage + config-drift signals for the live index."""
+    """Per-repo freshness/coverage + config-drift signals for the live index.
+
+    With ``repo_id`` only that repo is checked (no git runs for the others),
+    and a note says how many other repos the index holds.
+    """
     now = (now_fn or _utcnow)()
     run_git = git_runner or _default_git_runner
     storage = app.storage
@@ -100,11 +105,15 @@ def index_health_impl(
     embedder_drift = stored_embedder is not None and stored_embedder != active_embedder
 
     repos_out: list[dict[str, Any]] = []
+    others = 0
     for r in storage.list_repos():
-        repo_id = storage.lookup_repo_id(r.normalized_key)
+        rid = storage.lookup_repo_id(r.normalized_key)
+        if repo_id is not None and rid != repo_id:
+            others += 1
+            continue
         indexed_sha = (
-            storage.get_meta(f"last_indexed_sha_{repo_id}")
-            if repo_id is not None
+            storage.get_meta(f"last_indexed_sha_{rid}")
+            if rid is not None
             else None
         )
         tracked = _tracked_file_count(r.local_path, run_git)
@@ -136,6 +145,11 @@ def index_health_impl(
     if behind:
         notes.append(
             f"{len(behind)} repo(s) behind HEAD — run `stropha index` to catch up."
+        )
+    if others:
+        notes.append(
+            f"Showing the current repository only; {others} other repo(s) are indexed. "
+            "Pass include_other_repos=true to check them too."
         )
 
     return {

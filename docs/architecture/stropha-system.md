@@ -946,6 +946,12 @@ de `… line N:`, as linhas que melhor casam com a pergunta (`retrieval/snippets
 do começo do chunk. Em 294 títulos de commit, o trecho passou a mostrar uma linha alterada
 pelo commit em 48% dos casos, contra 44% (12 melhores, 1 pior, p=0,003), com menos texto.
 
+**index_health.** Sem argumentos, `index_health` verifica só o repositório da sessão e diz
+numa nota quantos outros estão indexados; `include_other_repos=true` verifica todos. O opencode
+sempre o chama sem argumentos, de dentro de um projeto, e recebia os 50 repositórios: a resposta
+caiu de 14,6 mil para 1,1 mil caracteres e de 0,41 para 0,23 s (ABBA, cinco projetos, duas
+rodadas). Numa pasta fora do índice ele responde com o mesmo erro explicado de `search_code`.
+
 **Outline.** `get_file_outline` não envia `chunk_id`: nas chamadas reais do opencode, o
 passo seguinte foi ler o arquivo, nunca expandir o chunk. ABBA com agente local, 40 perguntas:
 acertos iguais (1,0), tokens 15,5 mil → 7,0 mil (p=5e-10).
