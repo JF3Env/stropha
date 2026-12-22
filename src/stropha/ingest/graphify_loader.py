@@ -166,7 +166,6 @@ class GraphifyLoader:
     ) -> None:
         self._storage = storage
         self._repo_id = repo_id  # None = legacy single-repo mode
-        self._repo_root = repo_root
         # Allow override (tests, --refresh-graph flag, custom out dir).
         self._graph_path = graph_path or self._resolve_graph_path(repo_root)
         self._confidence = confidence_filter or _resolve_confidence_filter()

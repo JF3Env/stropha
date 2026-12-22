@@ -327,11 +327,6 @@ class LlmReranker:
         return hits[:top_k]
 
     @staticmethod
-    def _parse_order(raw: str | None, candidate_count: int) -> list[int]:
-        order, _ = LlmReranker._parse_response(raw, candidate_count)
-        return order
-
-    @staticmethod
     def _parse_response(
         raw: str | None,
         candidate_count: int,

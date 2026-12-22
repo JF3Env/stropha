@@ -81,7 +81,6 @@ class TreeSitterDispatchChunker:
         self._config = config or TreeSitterDispatchConfig()
         # Merge defaults with user overrides.
         merged: dict[str, dict[str, Any]] = {**_DEFAULT_LANGUAGES, **self._config.languages}
-        self._language_specs = merged
         self._registry = self._instantiate_sub_adapters(merged)
 
     # ----- Stage contract -------------------------------------------------

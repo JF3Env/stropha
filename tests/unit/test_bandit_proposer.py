@@ -365,7 +365,7 @@ class TestBanditProposer:
                 ),
             ],
         )
-        # The feature path doesn't go through _sample_stage; it falls
+        # The feature path falls
         # through to the dim.default branch since type isn't bool or int.
         p = BanditProposer(space=space, seed=1)
         cfg = p([])
