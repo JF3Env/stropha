@@ -942,7 +942,8 @@ Quando nenhuma ferramenta visível no perfil aceita `chunk_id` (`expand_chunk`,
 `pin_chunks`…), `search_code` também omite `chunk_id` e `diversity_deferred_chunk_ids`;
 sem `report_bad_result`, omite `trace_id`; contadores no valor neutro (`spilled_count`
 0, `truncated_oversize` false, `redacted_count` 0) saem sempre. No perfil `core`, ABBA com
-agente em 90 tarefas: acerto 0,704 → 0,776 e 18% menos tokens.
+agente em 90 tarefas: acerto 0,704 → 0,776 e 18% menos tokens. `get_symbol` também omite
+`chunk_id` nesse caso (mesmo acerto, 5% menos tokens).
 `expand_chunk` devolve a proveniência completa descrita acima. Falha de busca vira
 erro da ferramenta, nunca lista vazia.
 

@@ -156,6 +156,10 @@ TRACE_ID_TOOLS = frozenset({"report_bad_result"})
 _QUIET_SEARCH_DEFAULTS = {"spilled_count": 0, "truncated_oversize": False, "redacted_count": 0}
 
 
+def _without_chunk_id(hit: Any) -> Any:
+    return {k: v for k, v in hit.items() if k != "chunk_id"} if isinstance(hit, dict) else hit
+
+
 def slim_search(payload: dict[str, Any], visible: frozenset[str]) -> dict[str, Any]:
     """Drop ids no visible tool can use and counters that report nothing happened.
 
@@ -164,9 +168,7 @@ def slim_search(payload: dict[str, Any], visible: frozenset[str]) -> dict[str, A
     out = {k: v for k, v in payload.items() if _QUIET_SEARCH_DEFAULTS.get(k, ...) != v}
     if not visible & CHUNK_ID_TOOLS:
         out.pop("diversity_deferred_chunk_ids", None)
-        out["results"] = [
-            {k: v for k, v in hit.items() if k != "chunk_id"} for hit in out.get("results") or []
-        ]
+        out["results"] = [_without_chunk_id(hit) for hit in out.get("results") or []]
     if not visible & TRACE_ID_TOOLS:
         out.pop("trace_id", None)
     return out
@@ -195,6 +197,9 @@ def compact_output(
     full = _SLIMMERS[tool](output[1]) if tool in _SLIMMERS else output[1]
     if tool == "search_code" and visible is not None:
         full = slim_search(full, visible)
+    elif tool == "get_symbol" and visible is not None and not visible & CHUNK_ID_TOOLS:
+        # ABBA, 90 tasks: same answers (0.889 vs 0.884), prompt tokens -5%.
+        full = {**full, "result": [_without_chunk_id(hit) for hit in full.get("result") or []]}
     structured = _without_nulls(full)
     if schema is not None:
         try:

@@ -164,3 +164,12 @@ def test_search_keeps_ids_when_a_tool_takes_them() -> None:
     assert out["results"][0]["chunk_id"].startswith("sha256:") and out["trace_id"] == "t1"
     _, unscoped = compact_output(([], _search_answer()), None, "search_code")
     assert unscoped["results"][0]["chunk_id"] and unscoped["spilled_count"] == 0
+
+
+def test_symbol_hits_drop_chunk_ids_only_without_a_tool_for_them() -> None:
+    answer = {"result": [{"path": "a.py", "symbol": "a", "chunk_id": "sha256:1"}]}
+    _, out = compact_output(([], answer), None, "get_symbol", visible=frozenset())
+    assert out["result"] == [{"path": "a.py", "symbol": "a"}]
+    shown = frozenset({"expand_chunk"})
+    _, kept = compact_output(([], answer), None, "get_symbol", visible=shown)
+    assert kept["result"][0]["chunk_id"] == "sha256:1"
