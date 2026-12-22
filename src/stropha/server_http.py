@@ -310,7 +310,12 @@ class RestartTolerantFastMCP(FastMCP[Any]):
         await self._bind_workspace()
         output = await super().call_tool(name, arguments)
         tool = self._tool_manager.get_tool(name)
-        return compact_output(output, tool.output_schema if tool else None, name)
+        return compact_output(
+            output,
+            tool.output_schema if tool else None,
+            name,
+            visible=frozenset(self.visible_tool_names()),
+        )
 
     async def _bind_workspace(self) -> None:
         from .server_runtime import AppContext

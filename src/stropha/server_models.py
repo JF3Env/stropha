@@ -191,7 +191,8 @@ class SearchResult(BaseModel):
     kind: str = Field(description="file | class | method | function | section | scenario | ...")
     symbol: str | None = None
     snippet: str = Field(description="Truncated preview. Use Read tool for full content.")
-    chunk_id: str
+    # Left out when no visible tool takes it (server_payload.slim_search).
+    chunk_id: str | None = None
     repo: RepoInfo | None = Field(
         default=None,
         description="Source repository identity (URL, branch, HEAD).",
