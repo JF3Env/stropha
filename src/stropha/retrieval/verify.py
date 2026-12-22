@@ -269,7 +269,7 @@ def verify_claim(
     # --- calls (X calls Y) ----------------------------------------------
     if claim.predicate == "calls":
         return _verify_outgoing(
-            claim, related_fn, relation="calls", reverse=False,
+            claim, related_fn, relation="calls",
         )
 
     # --- called_by (X is called by Y) -----------------------------------
@@ -299,7 +299,7 @@ def verify_claim(
     # --- references / implements ----------------------------------------
     if claim.predicate in ("references", "implements"):
         return _verify_outgoing(
-            claim, related_fn, relation=claim.predicate, reverse=False,
+            claim, related_fn, relation=claim.predicate,
         )
 
     # --- unknown ---------------------------------------------------------
@@ -314,14 +314,11 @@ def _verify_outgoing(
     related_fn: RelatedFn,
     *,
     relation: str,
-    reverse: bool,
 ) -> Verdict:
-    """Verify a directional claim by inspecting outgoing edges from
-    the subject (or reverse if requested)."""
+    """Verify a directional claim by inspecting outgoing edges from the subject."""
     subject = claim.subject
     target = claim.object or ""
     payload = related_fn(subject, [relation])
-    payload.get("edges") or []
     related = payload.get("related") or []
 
     # Build a quick "neighbour symbol" set to test against the target.

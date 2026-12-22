@@ -115,7 +115,6 @@ def staleness_signal(
     *,
     since_commit: str | None,
     anchor_files: list[str] | None = None,
-    anchor_symbols: list[str] | None = None,
 ) -> StalenessSignal:
     """Compose a :class:`StalenessSignal` for one memory entry.
 
@@ -128,9 +127,6 @@ def staleness_signal(
             these paths appears in the diff. Lets callers test
             relevance ("did the change touch what this memory was
             about?") rather than "did anything change at all".
-        anchor_symbols: currently advisory — we don't have a
-            symbol-level diff, so we surface the parameter for
-            future tightening but do not use it for the stale flag.
     """
     if not since_commit:
         return StalenessSignal(
