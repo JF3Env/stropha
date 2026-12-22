@@ -118,8 +118,6 @@ from .server_memory_tools import (
     cache_stats_impl,
     check_staleness_impl,
     co_occurrence_impl,
-    entry_from_record,
-    episode_to_entry,
     forget_impl,
     recall_episodes_impl,
     recall_impl,
@@ -149,7 +147,6 @@ from .server_models import (
     CoOccurrenceResponse,
     CrossSessionCachePruneResponse,
     CrossSessionCacheStats,
-    EpisodeEntry,
     ExpandChunkResponse,
     ExpandChunksResponse,
     FacetCounts,  # noqa: F401 — re-exported for test_search_filters.py
@@ -164,7 +161,6 @@ from .server_models import (
     InstructionContextResponse,
     InstructionSourceEntry,
     ListPinsResponse,
-    MemoryEntry,
     OutlineEntry,
     PinResponse,
     RecallEpisodesResponse,
@@ -1778,10 +1774,6 @@ def _current_head_commit(app: AppContext, *, repo: str | None = None) -> str | N
     return server_current_head_commit(app, repo=repo)
 
 
-def _entry_from_record(rec) -> MemoryEntry:  # type: ignore[no-untyped-def]
-    return entry_from_record(rec)
-
-
 @mcp.tool(
     title="Remember a project-scoped fact",
     description=(
@@ -2160,10 +2152,6 @@ def check_staleness(
 def bootstrap_environment(*, ctx: Context) -> BootstrapResponse:
     """Detect language / build / test / entry-point hints for this repo."""
     return bootstrap_environment_impl(_ctx(ctx))
-
-
-def _episode_to_entry(rec) -> EpisodeEntry:  # type: ignore[no-untyped-def]
-    return episode_to_entry(rec)
 
 
 @mcp.tool(

@@ -221,9 +221,6 @@ class BanditProposer:
     def _sample_stage(self, dim: Dimension) -> Any:
         return self._sample_dimension(dim, "scalar")
 
-    def _sample_feature(self, dim: Dimension) -> Any:
-        return self._sample_dimension(dim, "scalar")
-
 
 def make_bandit_proposer(
     space: SearchSpace,

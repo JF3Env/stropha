@@ -121,12 +121,6 @@ class EvaluationMetrics(QualityMetrics):
             },
         )
 
-    @classmethod
-    def from_report(cls, report: EvalReport) -> Self:
-        """Alias for :meth:`from_eval_report`."""
-
-        return cls.from_eval_report(report)
-
 
 class EvaluationEvidence(ValidationModel):
     """One subject's evidence for both frozen evaluation splits."""
