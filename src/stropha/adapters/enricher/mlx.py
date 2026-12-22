@@ -70,7 +70,6 @@ class MlxEnricher(EnricherStage):
         # has no type stubs so the slots stay as ``Any``. Use ``_loaded``
         # as the runtime gate before touching ``_model`` / ``_tokenizer``.
         self._loaded: bool = False
-        self._mlx_load: Any = None
         self._mlx_generate: Any = None
         self._model: Any = None
         self._tokenizer: Any = None
@@ -131,7 +130,6 @@ class MlxEnricher(EnricherStage):
             return True
         try:
             from mlx_lm import generate, load
-            self._mlx_load = load
             self._mlx_generate = generate
             # ``mlx_lm.load`` shipped without type stubs and its return shape
             # widens (2-tuple → 3-tuple) across versions; unpack defensively.

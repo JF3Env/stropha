@@ -34,7 +34,6 @@ class MlxBackend(InferenceBackend):
         self._model: Any = None
         self._tokenizer: Any = None
         self._generate_fn: Any = None
-        self._load_fn: Any = None
 
     @property
     def name(self) -> str:
@@ -62,7 +61,6 @@ class MlxBackend(InferenceBackend):
         try:
             from mlx_lm import generate, load
 
-            self._load_fn = load
             self._generate_fn = generate
 
             log.info("mlx.loading_model", model=model)

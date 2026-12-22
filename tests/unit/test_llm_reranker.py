@@ -77,7 +77,7 @@ def test_markdown_wrapped_output_and_partial_order_remain_supported(
     raw: str,
     expected: list[int],
 ) -> None:
-    assert LlmReranker._parse_order(raw, 3) == expected
+    assert LlmReranker._parse_response(raw, 3)[0] == expected
 
     hits = [_hit(1), _hit(2), _hit(3)]
     with (
