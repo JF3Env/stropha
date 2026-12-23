@@ -7,7 +7,6 @@ improves the order, so any failure keeps the retrieval order.
 
 from __future__ import annotations
 
-import time
 from typing import Any
 
 import httpx
@@ -17,10 +16,10 @@ from ....logging import get_logger
 from ....models import SearchHit
 from ....pipeline.base import StageHealth
 from ....pipeline.registry import register_adapter
+from ...outage import OutageGuard
 
 log = get_logger(__name__)
 
-_RETRY_AFTER_S = 30.0
 _FUSION_K = 10  # small, because at most ``max_files`` ranks are fused
 
 
@@ -57,7 +56,7 @@ class RemoteReranker:
             transport=transport,
             trust_env=False,
         )
-        self._down_until = 0.0
+        self._outage = OutageGuard(self._client)
 
     @property
     def stage_name(self) -> str:
@@ -78,7 +77,7 @@ class RemoteReranker:
 
     def health(self) -> StageHealth:
         detail = {"model": self._config.model, "url": self._config.url}
-        if time.monotonic() < self._down_until:
+        if self._outage.down:
             return StageHealth(
                 status="warning", message="reranker unavailable: retrieval order", detail=detail
             )
@@ -93,7 +92,7 @@ class RemoteReranker:
                 files.add(key)
                 scored.append(index)
         scored = scored[: self._config.max_files]
-        if len(scored) < 2 or time.monotonic() < self._down_until:
+        if len(scored) < 2 or self._outage.should_skip():
             return hits[:top_k]
 
         documents = [
@@ -102,7 +101,7 @@ class RemoteReranker:
         try:
             scores = self._score(query, documents)
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-            self._down_until = time.monotonic() + _RETRY_AFTER_S
+            self._outage.mark_down()
             log.warning(
                 "remote_reranker.unavailable",
                 url=self._config.url,

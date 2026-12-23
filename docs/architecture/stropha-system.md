@@ -528,7 +528,8 @@ Modelos top em 2026:
 `jina-reranker-v1-turbo-en` em uma GPU da rede privada (`contrib/gpu-embedding-server`) e
 funde o rank do modelo com o da busca. Medido em 203 perguntas reservadas: recall@10 de
 0,560 para 0,590 (p=0,002), por cerca de 80 ms a mais em uma GTX 970. Se o servidor falhar,
-a ordem da busca é mantida e novas tentativas esperam 30 s.
+a ordem da busca é mantida. A cada 30 s de uso, uma sondagem em segundo plano
+(`adapters/outage.py`) verifica se ele voltou; nenhuma busca espera por ela.
 
 ### 6.3 Query understanding
 

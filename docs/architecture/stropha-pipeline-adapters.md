@@ -1154,7 +1154,7 @@ pipeline:
 | Adapter | Arquivo | Modelo padrão | Cost / network |
 |---|---|---|---|
 | `local` (default) | `adapters/embedder/local.py` | `mixedbread-ai/mxbai-embed-large-v1` @ 1024d | local ONNX, ~1.7 GB on disk. Also accepts `jinaai/jina-embeddings-v2-base-code-int8` (768d, code-trained, 162 MB, 512-token window) and its full-precision `-fp32` twin |
-| `remote` | `adapters/embedder/remote.py` | `jinaai/jina-embeddings-v2-base-code-fp32` @ 768d | GPU server on a private network (`contrib/gpu-embedding-server`); same weights on local CPU while it is unreachable |
+| `remote` | `adapters/embedder/remote.py` | `jinaai/jina-embeddings-v2-base-code-fp32` @ 768d | GPU server on a private network (`contrib/gpu-embedding-server`); same weights on local CPU while it is unreachable; a background probe notices when it is back |
 | `voyage` | `adapters/embedder/voyage.py` | `voyage-code-3` @ 512d (Matryoshka) | cloud, requires `secrets.voyage_api_key` |
 | `bge-m3` | `adapters/embedder/bge_m3.py` | `BAAI/bge-m3` @ 1024d | local Apple Silicon via `[mlx-embed]`, multilingual |
 | `mlx` | `adapters/embedder/mlx.py` | registry MLX or Qwen3-Embedding | local Apple Silicon via `mlx-embedding-models` or `mlx-lm`; optional dep `[mlx-embed]` |
