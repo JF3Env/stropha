@@ -10,7 +10,6 @@ from __future__ import annotations
 import base64
 import struct
 import threading
-import time
 from collections.abc import Sequence
 
 import httpx
@@ -19,12 +18,11 @@ from pydantic import BaseModel, Field, field_validator
 from ...errors import EmbeddingError
 from ...logging import get_logger
 from ...pipeline.registry import register_adapter
+from ..outage import OutageGuard
 from .composed import ComposedEmbedder
 from .local import CPU_EXECUTION, EXTRA_MODELS, FastEmbedEngine
 
 log = get_logger(__name__)
-
-_RETRY_AFTER_S = 30.0
 
 
 class RemoteEmbedderConfig(BaseModel):
@@ -67,7 +65,7 @@ class RemoteEngine:
             trust_env=False,
         )
         self._lock = threading.Lock()
-        self._down_until = 0.0
+        self._outage = OutageGuard(self._client)
         self._local: FastEmbedEngine | None = None
 
     @property
@@ -84,22 +82,22 @@ class RemoteEngine:
 
     @property
     def health_detail(self) -> dict[str, str]:
-        down = time.monotonic() < self._down_until
         return {
             "model": self.model_name,
             "dim": str(self.dim),
             "url": self._config.url,
-            "using": "local CPU fallback" if down else "remote",
+            "using": "local CPU fallback" if self._outage.down else "remote",
         }
 
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         if not texts:
             return []
-        if time.monotonic() >= self._down_until:
+        # Without a fallback there is nothing to do meanwhile, so always try the server.
+        if not (self._config.fallback_local and self._outage.should_skip()):
             try:
                 return self._request(list(texts))
             except httpx.TransportError as exc:
-                self._down_until = time.monotonic() + _RETRY_AFTER_S
+                self._outage.mark_down()
                 log.warning(
                     "remote_embedder.unreachable",
                     url=self._config.url,
@@ -108,8 +106,6 @@ class RemoteEngine:
                 )
                 if not self._config.fallback_local:
                     raise EmbeddingError(f"Embedding server unreachable: {exc}") from exc
-        elif not self._config.fallback_local:
-            raise EmbeddingError(f"Embedding server {self._config.url} is unreachable")
         return self._fallback().embed_documents(texts)
 
     def embed_query(self, text: str) -> list[float]:

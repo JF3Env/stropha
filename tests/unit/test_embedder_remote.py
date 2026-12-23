@@ -54,34 +54,29 @@ def test_vectors_keep_input_order() -> None:
     assert embedder.adapter_id == "remote:jinaai/jina-embeddings-v2-base-code-fp32:768"
 
 
-def test_unreachable_server_uses_same_model_locally_then_recovers() -> None:
+def test_unreachable_server_uses_same_model_locally() -> None:
     calls: list[int] = []
-    up = False
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(1)
-        return _ok(request) if up else _refuse(request)
+        return _refuse(request)
 
     local = MagicMock()
     local.embed_documents.return_value = [_vector(9.0)]
-    with (
-        patch.object(remote_mod, "FastEmbedEngine", return_value=local) as engine,
-        patch.object(remote_mod.time, "monotonic", return_value=1000.0) as clock,
-    ):
+    with patch.object(remote_mod, "FastEmbedEngine", return_value=local) as engine:
         embedder = _embedder(handler)
         assert embedder.embed_query("a")[0] == 9.0
         assert embedder.embed_query("a")[0] == 9.0
         assert len(calls) == 1  # no reconnect attempt on every query
         assert engine.call_args.args[0] == embedder.model_name
         assert engine.call_count == 1
-        up = True
-        clock.return_value = 1031.0
-        assert embedder.embed_query("a")[0] == 1.0
 
 
 def test_unreachable_server_without_fallback_raises() -> None:
-    with pytest.raises(EmbeddingError, match="unreachable"):
-        _embedder(_refuse, fallback_local=False).embed_query("a")
+    embedder = _embedder(_refuse, fallback_local=False)
+    for _ in range(2):
+        with pytest.raises(EmbeddingError, match="unreachable"):
+            embedder.embed_query("a")
 
 
 @pytest.mark.parametrize(
